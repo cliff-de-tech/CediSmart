@@ -17,6 +17,10 @@ logger = logging.getLogger(__name__)
 
 class BillingService:
     @staticmethod
+    def _is_configured(secret_key: str) -> bool:
+        return secret_key.startswith(("sk_test_", "sk_live_")) and len(secret_key) > 8
+
+    @staticmethod
     async def initialize_payment(
         user_id: uuid.UUID, email: str, plan: str, db: AsyncSession
     ) -> dict[str, Any]:
@@ -37,27 +41,22 @@ class BillingService:
                 message="Invalid plan selection. Choose 'pro', 'pro_yearly', 'business', or 'business_yearly'.",
             )
 
-        reference = f"cedi_{uuid.uuid4().hex}"
+        reference = f"cedi-{uuid.uuid4().hex}"
         amount_kobo = int(
             amount_ghs * 100
         )  # Paystack expects amounts in lowest currency unit (pesewas/kobo)
 
-        # In development/test mode, if key is missing or dummy, we bypass external HTTP calls
-        if (
-            not settings.PAYSTACK_SECRET_KEY
-            or settings.PAYSTACK_SECRET_KEY == "dummy"
-            or "test" not in settings.PAYSTACK_SECRET_KEY
-        ):
-            logger.info("Using mock payment initialization for CediSmart billing.")
-            mock_url = f"https://cedismart-api.onrender.com/api/v1/billing/mock-checkout?reference={reference}&user_id={user_id}&plan={plan}"
-            # In local dev:
-            if settings.ENVIRONMENT == "development":
-                mock_url = f"http://192.168.1.199:8000/api/v1/billing/mock-checkout?reference={reference}&user_id={user_id}&plan={plan}"
-            return {"authorization_url": mock_url, "reference": reference}
+        secret_key = settings.PAYSTACK_SECRET_KEY.strip()
+        if not BillingService._is_configured(secret_key):
+            raise AppException(
+                status_code=503,
+                error_code="PAYMENT_GATEWAY_NOT_CONFIGURED",
+                message="Payment provider is not configured.",
+            )
 
         url = "https://api.paystack.co/transaction/initialize"
         headers = {
-            "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
+            "Authorization": f"Bearer {secret_key}",
             "Content-Type": "application/json",
         }
         payload = {
@@ -99,12 +98,10 @@ class BillingService:
     @staticmethod
     def verify_webhook_signature(signature: str, body: bytes) -> bool:
         """Verify the payload signature sent by Paystack to secure webhook endpoint."""
-        if not settings.PAYSTACK_SECRET_KEY:
-            # If no secret key is set (e.g. dev mock), signature is always verified
-            return True
-        computed_sig = hmac.new(
-            settings.PAYSTACK_SECRET_KEY.encode("utf-8"), body, hashlib.sha512
-        ).hexdigest()
+        secret_key = settings.PAYSTACK_SECRET_KEY.strip()
+        if not BillingService._is_configured(secret_key) or not signature.isascii():
+            return False
+        computed_sig = hmac.new(secret_key.encode("utf-8"), body, hashlib.sha512).hexdigest()
         return hmac.compare_digest(computed_sig, signature)
 
     @staticmethod

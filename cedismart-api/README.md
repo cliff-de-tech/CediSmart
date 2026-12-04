@@ -187,6 +187,19 @@ uvicorn app.main:app --reload --port 8000
 
 See [`.env.example`](.env.example) for the full template with inline comments.
 
+### Paystack billing
+
+Set `PAYSTACK_SECRET_KEY` to a Paystack test secret key (`sk_test_…`) for
+checkout testing. Leave it unset to disable checkout; there is no simulated
+checkout route. Only use a live secret key (`sk_live_…`) when ready to accept
+real payments. Never commit either key.
+
+Configure the matching Paystack mode's webhook URL at
+`https://<api-host>/api/v1/billing/paystack-webhook`. This integration verifies
+the `x-paystack-signature` header against the raw request before it handles
+payment notifications. Billing tests use a local HTTP mock and never call
+Paystack.
+
 
 ---
 
