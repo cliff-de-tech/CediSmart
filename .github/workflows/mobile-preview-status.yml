@@ -1,0 +1,37 @@
+name: Check Android preview status
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cedismart-mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: cedismart-mobile/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --global eas-cli@28.5.0
+      - name: Verify Expo access and show the latest Android preview
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${EXPO_TOKEN:?Set the EXPO_TOKEN repository secret}"
+          # Keep the full response private. Build and log URLs may be signed.
+          eas build:list --platform android --build-profile preview --limit 1 --non-interactive --json |
+            jq -er 'if length == 0 then "Expo access verified. No preview builds found."
+              else .[0] | "### Android preview · \(.status)\n\nVersion \(.appVersion) (\(.appBuildVersion)) · Commit \(.gitCommitHash[:7])\n\nSubmitted \(.createdAt) · Started \(.startedAt // "waiting") · Finished \(.completedAt // "pending")"
+              end' | tee -a "$GITHUB_STEP_SUMMARY"
