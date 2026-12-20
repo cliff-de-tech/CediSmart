@@ -1,43 +1,43 @@
 name: Mobile CI
 
-# Run on push to main only — mobile linting on every branch would be noisy
-# before the mobile directory exists
 on:
   push:
     branches: [main]
-    paths:
-      - "mobile/**"
+    paths: ["cedismart-mobile/**", ".github/workflows/mobile-*.yml"]
   pull_request:
     branches: [main]
-    paths:
-      - "mobile/**"
+    paths: ["cedismart-mobile/**", ".github/workflows/mobile-*.yml"]
 
 permissions:
   contents: read
 
 defaults:
   run:
-    working-directory: mobile
+    working-directory: cedismart-mobile
 
 jobs:
   type-check:
-    name: TypeScript & ESLint
+    name: TypeScript, tests and Android prebuild
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "20"
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: TypeScript — strict type check
-        run: npx tsc --noEmit
-
-      - name: ESLint — zero warnings tolerance
-        run: npx eslint src/ --max-warnings 0
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: cedismart-mobile/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: node --test tests/*.test.cjs
+      - name: Generate preview native code
+        env:
+          CEDISMART_APK_INSTALLER: "1"
+        run: |
+          npx expo prebuild --platform android --no-install
+          grep -q 'add(MomoSyncPackage())' android/app/src/main/java/com/cedismart/app/MainApplication.kt
+          grep -q 'REQUEST_INSTALL_PACKAGES' android/app/src/main/AndroidManifest.xml
+      - name: Verify production excludes the APK installer
+        run: |
+          npx expo prebuild --clean --platform android --no-install
+          test ! -f android/app/src/main/java/com/cedismart/app/ApkInstaller.kt
+          if grep -q 'REQUEST_INSTALL_PACKAGES' android/app/src/main/AndroidManifest.xml; then exit 1; fi

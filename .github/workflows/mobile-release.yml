@@ -1,0 +1,86 @@
+name: CediSmart Android release
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Select what to publish
+        type: choice
+        required: true
+        options:
+          - preview-apk
+          - preview-ota
+          - preview-2.0.0-bridge
+          - production-ota
+
+permissions:
+  contents: read
+
+concurrency: cedismart-android-release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: cedismart-mobile
+    env:
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: cedismart-mobile/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit && node --test tests/*.test.cjs
+      - name: Configure EAS
+        run: npm install --global eas-cli@28.5.0
+      - name: Build signed APK or publish compatible JavaScript
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${EXPO_TOKEN:?Set the EXPO_TOKEN repository secret before releasing}"
+          if [[ "$RELEASE" == preview-apk ]]; then
+            eas build --platform android --profile preview --wait --non-interactive --json > "$RUNNER_TEMP/build.json"
+            exit 0
+          fi
+          channel=preview
+          if [[ "$RELEASE" == production-ota ]]; then channel=production; fi
+          if [[ "$RELEASE" == preview-2.0.0-bridge ]]; then
+            # Only this transitional bundle guards the old native module interfaces.
+            test "$(jq -r .expo.version app.json)" = 2.1.0
+            jq '.expo.runtimeVersion = "2.0.0"' app.json > app.bridge.json
+            mv app.bridge.json app.json
+          fi
+          export EXPO_PUBLIC_API_URL="$(jq -er --arg c "$channel" '.build[$c].env.EXPO_PUBLIC_API_URL' eas.json)"
+          export EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY="$(jq -er --arg c "$channel" '.build[$c].env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY' eas.json)"
+          eas update --platform android --channel "$channel" --environment "$channel" \
+            --message "CediSmart $RELEASE $GITHUB_SHA" --non-interactive
+      - name: Publish versioned APK to the Android preview prerelease
+        if: inputs.release == 'preview-apk'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          code=$(jq -er '.expo.android.versionCode' app.json)
+          apk="CediSmart-$code.apk"
+          url=$(jq -er '.[0] | select(.status == "FINISHED") | .artifacts.buildUrl' "$RUNNER_TEMP/build.json")
+          curl --proto '=https' --proto-redir '=https' -fLsS "$url" -o "$apk"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -q "^package: name='com.cedismart.app' versionCode='$code'" "$RUNNER_TEMP/badging.txt"
+          if gh release view android-preview --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload android-preview "$apk" --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create android-preview "$apk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --prerelease --title "CediSmart Android preview" --notes "Signed preview APKs. Install the highest build number."
+          fi
