@@ -1,0 +1,124 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const ts = require('typescript');
+
+function load(file, mocks) {
+  const output = ts.transpileModule(fs.readFileSync('src/services/' + file + '.ts', 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: false, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(output, {
+    exports, __DEV__: false,
+    require(name) {
+      if (!(name in mocks)) throw new Error('Unexpected dependency ' + name);
+      return mocks[name];
+    },
+  });
+  return exports;
+}
+
+const asset = code => ({ name: 'CediSmart-' + code + '.apk', digest: 'sha256:' + 'a'.repeat(64), state: 'uploaded' });
+function app({ channel = 'preview', installer, assets = [], offline = false } = {}) {
+  const calls = [];
+  const alerts = [];
+  const updates = load('appUpdates', {
+    'react-native': {
+      Alert: { alert: (...args) => alerts.push(args) },
+      Linking: { openURL: url => calls.push(url) },
+      Platform: { OS: 'android' },
+      NativeModules: { ApkInstaller: installer },
+    },
+    'expo-updates': {
+      runtimeVersion: '2.0.0', channel, isEnabled: true,
+      checkForUpdateAsync: async () => { calls.push('check'); return { isAvailable: true }; },
+      fetchUpdateAsync: async () => { calls.push('fetch'); return { isNew: true }; },
+      reloadAsync: async () => { calls.push('reload'); },
+    },
+    'expo-file-system/legacy': {
+      cacheDirectory: 'file:///cache/',
+      downloadAsync: async () => { calls.push('download'); return { status: 200 }; },
+    },
+    'expo-constants': { default: {} },
+    '@react-native-async-storage/async-storage': { default: { getItem: async () => null, setItem: async () => {} } },
+    axios: { default: { get: async () => {
+      calls.push('release');
+      if (offline) throw new Error('offline');
+      return { data: { assets } };
+    } } },
+  });
+  return { ...updates, calls, alerts };
+}
+
+test('only newer versioned APKs with a checksum on the fixed release are eligible', () => {
+  const { newerApk } = app();
+  assert.equal(newerApk([asset(2)], 2), undefined);
+  assert.equal(newerApk([asset('../bad'), asset(8), asset(5)], 4).code, 8);
+  assert.throws(() => newerApk([{ ...asset(6), digest: 'invalid' }], 5));
+});
+
+test('2.0.0 upgrade opens the fixed GitHub download only with consent', async () => {
+  const a = app({ assets: [asset(2)] });
+  await a.checkForUpdates(false);
+  assert.deepEqual(a.calls, ['release']);
+  a.alerts[0][2][1].onPress();
+  assert.equal(a.calls[1], 'https://github.com/cliff-de-tech/CediSmart/releases/download/android-preview/CediSmart-2.apk');
+});
+
+test('the installer receives the selected build and digest after user confirmation', async () => {
+  const installed = [];
+  const a = app({ assets: [asset(4)], installer: {
+    versionCode: 3, requestInstallPermission: async () => true,
+    install: (...params) => installed.push(params),
+  } });
+  await a.checkForUpdates(false);
+  assert.equal(installed.length, 0);
+  a.alerts[0][2][1].onPress();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(installed, [[4, 'a'.repeat(64)]]);
+});
+
+test('automatic checks are throttled and do not start APK downloads', async () => {
+  const a = app({ assets: [asset(3)] });
+  await a.automaticUpdateCheck();
+  await a.automaticUpdateCheck();
+  assert.deepEqual(a.calls, ['release']);
+  assert.equal(a.alerts.length, 1);
+});
+
+test('an unavailable release service does not prevent OTA or force a restart', async () => {
+  const a = app({ offline: true });
+  await a.checkForUpdates(false);
+  assert.deepEqual(a.calls, ['release', 'check', 'fetch']);
+  assert.equal(a.alerts[0][0], 'Update ready');
+});
+
+test('production never fetches preview builds and honors a pending OTA', async () => {
+  const a = app({ channel: 'production', assets: [asset(3)] });
+  await a.automaticUpdateCheck();
+  await a.checkForUpdates(true);
+  assert.deepEqual(a.calls, []);
+  assert.equal(a.alerts[0][0], 'Update ready');
+});
+
+test('logging out during a token exchange cannot re-enable wallet sync', async () => {
+  const calls = [];
+  const sync = load('walletSync', {
+    'react-native': {
+      NativeModules: { MomoSyncModule: {
+        configure: (...args) => calls.push(args), clearConfig: () => calls.push('clear'),
+      } },
+      PermissionsAndroid: { check: async () => true, PERMISSIONS: {} }, Platform: { OS: 'android' },
+    },
+    zustand: { create: () => ({ setState: () => {} }) },
+    axios: { default: { post: async () => ({ data: { user_id: 'owner', sms_token: 'scoped' } }) } },
+  });
+  const start = () => sync.configureWalletSync({ id: 'owner' }, 'refresh', 'https://example.com');
+  await start();
+  assert.deepEqual(calls[0], ['scoped', 'owner', 'https://example.com']);
+  const pending = start();
+  sync.clearWalletSync();
+  await pending;
+  assert.deepEqual(calls.slice(1), ['clear']);
+});

@@ -132,3 +132,9 @@ def decode_token(token: str) -> dict[str, object]:
         return payload
     except JWTError:
         raise
+
+
+def create_sms_token(user_id: UUID, session_id: str, expires_at: int) -> str:
+    """Issue a webhook-only credential with its parent session's expiry."""
+    payload = {"type": "sms", "sub": str(user_id), "jti": session_id, "exp": expires_at}
+    return cast(str, jwt.encode(payload, _load_private_key(), algorithm=settings.ALGORITHM))

@@ -1,3 +1,5 @@
+import { automaticUpdateCheck } from './src/services/appUpdates';
+import { useWalletSync } from './src/hooks/useWalletSync';
 import React, { useEffect } from 'react';
 import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -82,6 +84,11 @@ queryClient.getQueryCache().subscribe((event) => {
   }
 });
 
+function WalletSync() {
+  useWalletSync();
+  return null;
+}
+
 export default function App() {
   const { setColorScheme } = useColorScheme();
   const theme = useThemeStore((state) => state.theme);
@@ -92,9 +99,11 @@ export default function App() {
 
   // Silent non-blocking server warm-up pulse on launch & foreground resume
   useEffect(() => {
+    void automaticUpdateCheck();
     void apiClient.get('/health', { timeout: 15000 }).catch(() => {});
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
+        void automaticUpdateCheck();
         void apiClient.get('/health', { timeout: 15000 }).catch(() => {});
       }
     });
@@ -108,6 +117,7 @@ export default function App() {
           <SafeAreaProvider>
             <AccessibilityPreferencesProvider>
               <StatusBar style={theme === 'dark' ? 'light' : 'dark'} />
+              <WalletSync />
               <RootNavigator />
             </AccessibilityPreferencesProvider>
           </SafeAreaProvider>

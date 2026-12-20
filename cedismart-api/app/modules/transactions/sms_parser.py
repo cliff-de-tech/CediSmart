@@ -1,3 +1,5 @@
+"""Deterministic parsing for automatic wallet entries. Manual imports are separate."""
+
 import re
 from typing import Literal, TypedDict
 
@@ -8,182 +10,88 @@ class ParsedSMS(TypedDict):
     transaction_type: Literal["income", "expense"]
     description: str
     reference_id: str
-    new_balance: float
+    new_balance: float | None
 
 
-def _to_float(val: str) -> float:
-    """Safely convert regex matched digit strings with commas and trailing dots to float."""
-    return float(val.strip().replace(",", "").rstrip("."))
+_SENDERS = {
+    "mobilemoney": "mtn",
+    "mtnmomo": "mtn",
+    "tcash": "telecel",
+    "telecelcash": "telecel",
+    "vodacash": "telecel",
+    "vodafonecash": "telecel",
+    "atmoney": "at",
+    "airteltigomoney": "at",
+}
+_PROVIDERS = {
+    **_SENDERS,
+    "mtn": "mtn",
+    "telecel": "telecel",
+    "vodafone": "telecel",
+    "at": "at",
+    "airteltigo": "at",
+    "mtnmobilemoney": "mtn",
+}
+
+
+def wallet_network(name: str, *, sender: bool = False) -> str | None:
+    key = re.sub(r"[\s-]", "", name.lower())
+    return (_SENDERS if sender else _PROVIDERS).get(key)
+
+
+_MONEY = r"(?:GHS|GHC|GH₵|₵)\s*((?:\d{1,3}(?:,\d{3})+|\d{1,12})(?:\.\d{1,2})?)(?!\d|[.,]\d)"
+_ID = re.compile(
+    r"\b(?:financial )?(?:transaction|txn|trans)\.?\s*id\s*[:#-]?\s*([a-z0-9-]{3,80})\b", re.I
+)
+_BALANCE = re.compile(r"\bbalance(?: is)?\s*:?\s*" + _MONEY, re.I)
+_FEE = re.compile(r"\b(?:fee(?: charged)?|e-levy|charges?)\s*:?\s*" + _MONEY, re.I)
+_ACTION = re.compile(
+    r"\b(?P<action>payment received|received|cash[ -]?in|deposited|credited|"
+    r"payment made|payment|cash[ -]?out|withdrawn|sent|transferred|paid|debited|purchased)"
+    r"(?: made)?(?: for| of| with)?\s+" + _MONEY,
+    re.I,
+)
+_REJECT = re.compile(
+    r"\b(?:otp|one[ -]?time|verification code|security code|passcode|pin|failed|unsuccessful|"
+    r"pending|declined|cancelled|reversed|reversal|win|promo|bonus offer|eligible|loan|overdraft)\b",
+    re.I,
+)
+
+
+def _number(value: str) -> float:
+    return float(value.replace(",", ""))
 
 
 def parse_sms(sender: str, body: str) -> ParsedSMS | None:
-    """Parse MTN MoMo, Telecel Cash, or Vodafone Cash SMS alerts to extract transaction details."""
-    # Normalize body whitespace
-    body_clean = " ".join(body.split())
+    text = " ".join(body.split())
+    if not wallet_network(sender, sender=True) or _REJECT.search(text):
+        return None
+    reference = _ID.search(text)
+    action = _ACTION.search(text)
+    if not reference or not action or not re.search(r"\d", reference[1]):
+        return None
 
-    # -------------------------------------------------------------------------
-    # Format 1: Telecel / Vodafone / MoMo "Payment made for GHS <amount> to <recipient>"
-    # E.g. "Payment made for GHS 20.00 to BENYGLAD VENTURES 1. Current Balance: GHS 27.86. Available Balance: GHS 27.86. Reference: . Transaction ID: 34336043447. E-Levy: GHS 0.00."
-    # -------------------------------------------------------------------------
-    rx_payment_made = re.search(
-        r"payment\s+made\s+for\s+GHS\s*([\d\.,]+)\s+to\s+([^.]+?)(?:\.|\s+Current|\s+Available|\s+Reference).*?(?:current\s+balance|balance):\s*GHS\s*([\d\.,]+).*?(?:transaction\s+id|id):\s*(\w+)",
-        body_clean,
-        re.IGNORECASE,
-    )
-    if rx_payment_made:
-        amt = _to_float(rx_payment_made.group(1))
-        desc = rx_payment_made.group(2).strip()
-        bal = _to_float(rx_payment_made.group(3))
-        ref = rx_payment_made.group(4).strip()
-        fee = 0.0
-        elevy_match = re.search(r"(?:e-levy|fee):\s*GHS\s*([\d\.,]+)", body_clean, re.IGNORECASE)
-        if elevy_match:
-            fee = _to_float(elevy_match.group(1))
-        return {
-            "amount": amt,
-            "fee": fee,
-            "transaction_type": "expense",
-            "description": f"Payment to {desc}",
-            "reference_id": ref,
-            "new_balance": bal,
-        }
+    amount = _number(action[2])
+    balance = _BALANCE.search(text)
+    # A malformed balance must not become a zero-balance reconciliation.
+    if "balance" in text.lower() and not balance:
+        return None
+    new_balance = _number(balance[1]) if balance else None
+    fee = round(sum(_number(m[1]) for m in _FEE.finditer(text)), 2)
+    if not 0 < amount < 1e12 or fee >= 1e12 or (new_balance is not None and new_balance >= 1e12):
+        return None
 
-    # -------------------------------------------------------------------------
-    # Format 2: Telecel / Vodafone / MoMo "Payment received for GHS <amount> from <sender>"
-    # E.g. "Payment received for GHS 150.00 from KWAME MENSAH. Current Balance: GHS 1,240.50. Financial Transaction ID: 29481920192."
-    # -------------------------------------------------------------------------
-    rx_payment_rcvd = re.search(
-        r"payment\s+received\s+for\s+GHS\s*([\d\.,]+)\s+from\s+([^.]+?)(?:\.|\s+Current|\s+Available|\s+Reference).*?(?:current\s+balance|balance):\s*GHS\s*([\d\.,]+).*?(?:transaction\s+id|financial\s+transaction\s+id|id):\s*(\w+)",
-        body_clean,
-        re.IGNORECASE,
-    )
-    if rx_payment_rcvd:
-        amt = _to_float(rx_payment_rcvd.group(1))
-        desc = rx_payment_rcvd.group(2).strip()
-        bal = _to_float(rx_payment_rcvd.group(3))
-        ref = rx_payment_rcvd.group(4).strip()
-        return {
-            "amount": amt,
-            "fee": 0.0,
-            "transaction_type": "income",
-            "description": f"Payment received from {desc}",
-            "reference_id": ref,
-            "new_balance": bal,
-        }
-
-    # -------------------------------------------------------------------------
-    # Format 3: Cash Out / Agent Withdrawal
-    # E.g. "Cash Out made for GHS 50.00 at Agent 123... Current Balance: GHS 100.00. Transaction ID: 9918231."
-    # -------------------------------------------------------------------------
-    rx_cash_out = re.search(
-        r"cash\s*out\s*(?:made\s+for)?\s*GHS\s*([\d\.,]+)\s+(?:at|to|from)\s+([^.]+?)(?:\.|\s+Current|\s+Available|\s+Reference).*?(?:current\s+balance|balance):\s*GHS\s*([\d\.,]+).*?(?:transaction\s+id|financial\s+transaction\s+id|id):\s*(\w+)",
-        body_clean,
-        re.IGNORECASE,
-    )
-    if rx_cash_out:
-        amt = _to_float(rx_cash_out.group(1))
-        desc = rx_cash_out.group(2).strip()
-        bal = _to_float(rx_cash_out.group(3))
-        ref = rx_cash_out.group(4).strip()
-        return {
-            "amount": amt,
-            "fee": 0.0,
-            "transaction_type": "expense",
-            "description": f"Cash out at {desc}",
-            "reference_id": ref,
-            "new_balance": bal,
-        }
-
-    # -------------------------------------------------------------------------
-    # MTN MoMo Standard Senders & Generic Patterns
-    # -------------------------------------------------------------------------
-    # Case A: Cash In / Received
-    # E.g. "You have received GHS 50.00 from Kojo Mensah (0241234567). Your new balance is GHS 124.50. Transaction ID: 194827189."
-    rx_received = re.search(
-        r"received\s+GHS\s*([\d\.,]+)\s+from\s+(.*?)\s*\((.*?)\).*?new\s+balance\s+is\s+GHS\s*([\d\.,]+).*?ID:\s*(\d+)",
-        body_clean,
-        re.IGNORECASE,
-    )
-    if rx_received:
-        return {
-            "amount": _to_float(rx_received.group(1)),
-            "fee": 0.0,
-            "transaction_type": "income",
-            "description": f"MoMo received from {rx_received.group(2).strip()}",
-            "reference_id": rx_received.group(5).strip(),
-            "new_balance": _to_float(rx_received.group(4)),
-        }
-
-    # Case B: Transfer Out / Sent / Payment
-    # E.g. "You have transferred GHS 20.00 to Kofi Owusu (0244112233). Fee charged: GHS 0.20. Your new balance is GHS 80.00. Transaction ID: 194827190."
-    rx_sent = re.search(
-        r"transferred\s+GHS\s*([\d\.,]+)\s+to\s+(.*?)\s*\((.*?)\).*?Fee\s*(?:charged)?:\s*GHS\s*([\d\.,]+).*?new\s+balance\s+is\s+GHS\s*([\d\.,]+).*?ID:\s*(\d+)",
-        body_clean,
-        re.IGNORECASE,
-    )
-    if rx_sent:
-        return {
-            "amount": _to_float(rx_sent.group(1)),
-            "fee": _to_float(rx_sent.group(4)),
-            "transaction_type": "expense",
-            "description": f"MoMo transfer to {rx_sent.group(2).strip()}",
-            "reference_id": rx_sent.group(6).strip(),
-            "new_balance": _to_float(rx_sent.group(5)),
-        }
-
-    # Case C: General Cash Out / Payment
-    # E.g. "Payment of GHS 15.00 made to ECG. Transaction Fee: GHS 0.15. Your new balance is GHS 65.00. Transaction ID: 194827191."
-    rx_payment = re.search(
-        r"payment\s+of\s+GHS\s*([\d\.,]+)\s+made\s+to\s+(.*?)\..*?Fee:\s*GHS\s*([\d\.,]+).*?new\s+balance\s+is\s+GHS\s*([\d\.,]+).*?ID:\s*(\d+)",
-        body_clean,
-        re.IGNORECASE,
-    )
-    if rx_payment:
-        return {
-            "amount": _to_float(rx_payment.group(1)),
-            "fee": _to_float(rx_payment.group(3)),
-            "transaction_type": "expense",
-            "description": f"Payment to {rx_payment.group(2).strip()}",
-            "reference_id": rx_payment.group(5).strip(),
-            "new_balance": _to_float(rx_payment.group(4)),
-        }
-
-    # -------------------------------------------------------------------------
-    # Telecel / Vodafone Cash Senders
-    # -------------------------------------------------------------------------
-    # Case A: Cash In / Received
-    # E.g. "You have received GHS 100.00 from 0201234567. Current balance: GHS 150.00. Transaction ID: 123456"
-    rx_tc_received = re.search(
-        r"received\s+GHS\s*([\d\.,]+)\s+from\s+(\d+|[^.]+?).*?balance:\s*GHS\s*([\d\.,]+).*?ID:\s*(\d+)",
-        body_clean,
-        re.IGNORECASE,
-    )
-    if rx_tc_received:
-        return {
-            "amount": _to_float(rx_tc_received.group(1)),
-            "fee": 0.0,
-            "transaction_type": "income",
-            "description": f"Telecel received from {rx_tc_received.group(2).strip()}",
-            "reference_id": rx_tc_received.group(4).strip(),
-            "new_balance": _to_float(rx_tc_received.group(3)),
-        }
-
-    # Case B: Sent / Transferred
-    # E.g. "You have transferred GHS 30.00 to 0207654321. Fee: GHS 0.30. Current balance: GHS 120.00. Transaction ID: 123457"
-    rx_tc_sent = re.search(
-        r"transferred\s+GHS\s*([\d\.,]+)\s+to\s+(\d+|[^.]+?).*?(?:Fee:\s*GHS\s*([\d\.,]+).*?)?balance:\s*GHS\s*([\d\.,]+).*?ID:\s*(\d+)",
-        body_clean,
-        re.IGNORECASE,
-    )
-    if rx_tc_sent:
-        fee_val = _to_float(rx_tc_sent.group(3)) if rx_tc_sent.group(3) else 0.0
-        return {
-            "amount": _to_float(rx_tc_sent.group(1)),
-            "fee": fee_val,
-            "transaction_type": "expense",
-            "description": f"Telecel sent to {rx_tc_sent.group(2).strip()}",
-            "reference_id": rx_tc_sent.group(5).strip(),
-            "new_balance": _to_float(rx_tc_sent.group(4)),
-        }
-
-    return None
+    verb = action["action"].lower().replace("-", "").replace(" ", "")
+    income = verb in {"received", "paymentreceived", "cashin", "deposited", "credited"}
+    party = re.match(r" (?:made )?(?:to|at|from|by) ([^.(]+)", text[action.end() :], re.I)
+    description = action["action"].capitalize()
+    if party:
+        description += (" from " if income else " to ") + party[1].strip()
+    return {
+        "amount": amount,
+        "fee": fee,
+        "transaction_type": "income" if income else "expense",
+        "description": description[:255],
+        "reference_id": reference[1],
+        "new_balance": new_balance,
+    }

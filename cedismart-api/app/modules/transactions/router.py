@@ -1,7 +1,7 @@
 """Transactions module — API router.
 
 All endpoints live under ``/api/v1/transactions`` (prefix set in ``main.py``).
-Every endpoint requires a valid JWT access token via the CurrentUser dependency.
+Only the SMS webhook accepts a session-bound SMS credential in place of an access token.
 
 IMPORTANT: ``GET /summary`` is declared before ``GET /{id}`` so FastAPI does
 not try to parse the literal string "summary" as a UUID.
@@ -13,6 +13,8 @@ from typing import Annotated
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, Query
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jose import JWTError  # type: ignore[import-untyped]
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +22,9 @@ from app.core.database import get_db
 from app.core.dependencies import CurrentUser
 from app.core.exceptions import AppException
 from app.core.redis import get_redis
+from app.core.security import decode_token
 from app.modules.auth.models import User
+from app.modules.auth.service import REFRESH_TOKEN_REDIS_PREFIX
 from app.modules.transactions import service
 from app.modules.transactions.schemas import (
     BulkCreateRequest,
@@ -294,6 +298,31 @@ async def parse_sms(
     return SMSParseResponse(**res)
 
 
+async def sms_user(
+    credentials: Annotated[HTTPAuthorizationCredentials, Depends(HTTPBearer())],
+    redis: RedisConn,
+) -> uuid.UUID:
+    """Accept ordinary access tokens for Shortcuts and scoped tokens for Android."""
+    invalid = AppException(
+        status_code=401, error_code="INVALID_TOKEN", message="Invalid or expired token"
+    )
+    try:
+        payload = decode_token(credentials.credentials)
+        user_id = uuid.UUID(str(payload.get("sub")))
+    except (JWTError, ValueError) as exc:
+        raise invalid from exc
+    if payload.get("type") == "access":
+        return user_id
+    session = payload.get("jti")
+    if (
+        payload.get("type") == "sms"
+        and isinstance(session, str)
+        and await redis.exists(f"{REFRESH_TOKEN_REDIS_PREFIX}{user_id}:{session}")
+    ):
+        return user_id
+    raise invalid
+
+
 @router.post(
     "/sms-webhook",
     response_model=TransactionResponse,
@@ -302,7 +331,7 @@ async def parse_sms(
 )
 async def sms_webhook(
     payload: SMSWebhookRequest,
-    user_id: CurrentUser,
+    user_id: Annotated[uuid.UUID, Depends(sms_user)],
     db: DBSession,
     redis: RedisConn,
 ) -> TransactionResponse:

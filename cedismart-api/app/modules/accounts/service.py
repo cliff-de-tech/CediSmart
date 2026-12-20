@@ -161,6 +161,7 @@ async def list_accounts(
             "name": a.name,
             "account_type": a.account_type,
             "provider": a.provider,
+            "account_number": a.account_number if a.account_type == "mobile_money" else None,
             "opening_balance": Decimal(str(a.opening_balance)),
             "balance": balances.get(a.id, Decimal(str(a.opening_balance))),
             "is_active": a.is_active,
@@ -184,6 +185,9 @@ async def get_account(
         "name": account.name,
         "account_type": account.account_type,
         "provider": account.provider,
+        "account_number": (
+            account.account_number if account.account_type == "mobile_money" else None
+        ),
         "opening_balance": Decimal(str(account.opening_balance)),
         "balance": balances.get(account.id, Decimal(str(account.opening_balance))),
         "is_active": account.is_active,
@@ -292,6 +296,9 @@ async def update_account(
         "name": account.name,
         "account_type": account.account_type,
         "provider": account.provider,
+        "account_number": (
+            account.account_number if account.account_type == "mobile_money" else None
+        ),
         "opening_balance": Decimal(str(account.opening_balance)),
         "balance": balances.get(account.id, Decimal(str(account.opening_balance))),
         "is_active": account.is_active,

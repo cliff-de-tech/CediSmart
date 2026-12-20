@@ -29,6 +29,7 @@ import * as Sharing from 'expo-sharing';
 import * as ImagePicker from 'expo-image-picker';
 import NetInfo from '@react-native-community/netinfo';
 import * as Updates from 'expo-updates';
+import { appVersion, checkForUpdates, updateMode } from '../../services/appUpdates';
 import { useOfflineSync } from '../../hooks/useOfflineSync';
 import PINPad from '../../components/shared/PINPad';
 import { formatGHS } from '../../utils/currency';
@@ -375,68 +376,13 @@ const SettingsScreen = ({ navigation, route }: any) => {
   const [isUpgrading, setIsUpgrading] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
 
+  const { isUpdatePending, isDownloading, isChecking } = Updates.useUpdates();
+  const updateBusy = isCheckingUpdate || isDownloading || isChecking;
   const handleCheckForUpdates = async () => {
+    if (updateBusy) return;
     setIsCheckingUpdate(true);
-    Haptics.selectionAsync().catch(() => {});
     try {
-      if (__DEV__) {
-        Alert.alert(
-          "Development Mode",
-          "Over-The-Air (OTA) updates are active in standalone preview and production builds. In development mode, Metro bundler delivers live updates automatically.",
-          [{ text: 'OK' }]
-        );
-        return;
-      }
-
-      const update = await Updates.checkForUpdateAsync();
-      if (update.isAvailable) {
-        Alert.alert(
-          "Update Available",
-          "A new CediSmart update is available. Download and install now?",
-          [
-            { text: "Cancel", style: "cancel" },
-            {
-              text: "Download & Apply",
-              onPress: async () => {
-                setIsCheckingUpdate(true);
-                try {
-                  await Updates.fetchUpdateAsync();
-                  Alert.alert(
-                    "Update Ready",
-                    "The update was downloaded successfully. Restart the app now to apply new features?",
-                    [
-                      { text: "Later", style: "cancel" },
-                      {
-                        text: "Restart Now",
-                        onPress: async () => {
-                          await Updates.reloadAsync();
-                        },
-                      },
-                    ]
-                  );
-                } catch (fetchErr: any) {
-                  Alert.alert("Update Error", "Failed to download update. Please try again later.");
-                } finally {
-                  setIsCheckingUpdate(false);
-                }
-              },
-            },
-          ]
-        );
-      } else {
-        Alert.alert(
-          "You're Up to Date!",
-          `CediSmart is running the latest version.\n\n• Version: 2.0.0\n• OTA Mode: Enabled\n• Future updates will install seamlessly without needing to reinstall the app.`,
-          [{ text: 'OK' }]
-        );
-      }
-    } catch (e: any) {
-      console.warn('[Updates] check error:', e);
-      Alert.alert(
-        "You're Up to Date",
-        "Your app is running the latest available build (v2.0.0).",
-        [{ text: 'OK' }]
-      );
+      await checkForUpdates(isUpdatePending);
     } finally {
       setIsCheckingUpdate(false);
     }
@@ -2474,13 +2420,13 @@ const SettingsScreen = ({ navigation, route }: any) => {
                 icon={RefreshCw}
                 color={isDark ? '#4ade80' : '#0d631b'}
                 title="Check for Updates"
-                value={isCheckingUpdate ? "Checking for updates…" : "v2.0.0 · Tap to verify"}
+                value={updateBusy ? "Checking for updates…" : isUpdatePending ? "Restart to update" : `v${appVersion} · Tap to check`}
                 onPress={handleCheckForUpdates}
               />
               <SettingItem
                 icon={Sparkles}
                 title="Update Mode"
-                value="Seamless In-Place Upgrades"
+                value={updateMode}
                 isLast
               />
             </SettingsGroup>
@@ -2548,7 +2494,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
               CediSmart
             </Text>
             <Text className={`font-mono text-[11px] mt-1 ${isDark ? 'text-gray-500' : 'text-gray-400'}`}>
-              Version 2.0.0 (Build 2026.10)
+              Version {appVersion}
             </Text>
           </View>
         </Animated.ScrollView>

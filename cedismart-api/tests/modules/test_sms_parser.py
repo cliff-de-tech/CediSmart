@@ -97,3 +97,26 @@ def test_parse_tcash_received() -> None:
 def test_parse_invalid_format() -> None:
     res = parse_sms("MobileMoney", "Hello World. This is a random text message.")
     assert res is None
+
+
+def test_telecel_with_zero_padded_reference_and_grouped_amount() -> None:
+    body = (
+        "Payment made for GHS 1,010.50 to SHOP. Current Balance: GHS 27.86. "
+        "Available Balance: GHS 27.86. Transaction ID: 0000123456. E-Levy: GHS 0.00."
+    )
+    for sender in ("T-CASH", "T Cash", "Telecel Cash", "VodaCash"):
+        result = parse_sms(sender, body)
+        assert result and result["transaction_type"] == "expense"
+        assert result["amount"] == 1010.50
+        assert result["new_balance"] == 27.86
+        assert result["reference_id"] == "0000123456"
+
+
+def test_unsupported_confirmation_cannot_set_a_balance() -> None:
+    for body in (
+        "You have received GHS 0.00. Transaction ID: 1234.",
+        "You have received GHS 3.00. Transaction ID: 1234. Balance: GHS 1.234.",
+        "You have received GHS 50.00. Balance: GHS 100.00.",
+        "Your payment of GHS 5.00 is pending. Transaction ID: 1234.",
+    ):
+        assert parse_sms("ATMoney", body) is None

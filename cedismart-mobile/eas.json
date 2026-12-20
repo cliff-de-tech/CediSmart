@@ -15,11 +15,13 @@
         "buildType": "apk"
       },
       "env": {
+        "CEDISMART_APK_INSTALLER": "1",
         "EXPO_PUBLIC_API_URL": "https://cedismart-api.onrender.com/api/v1",
         "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY": "pk_test_Y3V0ZS13b2xmLTczLmNsZXJrLmFjY291bnRzLmRldiQ"
       }
     },
     "production": {
+      "channel": "production",
       "android": {
         "buildType": "app-bundle"
       },

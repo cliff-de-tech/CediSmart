@@ -44,6 +44,10 @@ async def test_sms_webhook_income(client: AsyncClient, make_user) -> None:
     assert res["transaction_type"] == "income"
     assert res["account"]["id"] == account_id
 
+    # The original Android build reads its linked number from the accounts list.
+    wallets = await client.get("/api/v1/accounts/", headers=headers)
+    assert wallets.json()[0]["account_number"] == "0241234567"
+
     # Verify duplicate prevention (409)
     resp_dup = await client.post(
         "/api/v1/transactions/sms-webhook",
@@ -119,3 +123,86 @@ async def test_sms_webhook_premium_required(client: AsyncClient, make_user, db_s
         headers=headers,
     )
     assert_error_response(resp, 403, "PREMIUM_REQUIRED")
+
+
+async def test_sms_session_scope_logout_and_zero_balance(
+    client: AsyncClient, make_user, fake_redis
+) -> None:
+    from app.modules.auth.service import _issue_tokens, logout
+
+    user, account_id, headers = await _setup_momo(client, make_user)
+    session = await _issue_tokens(user.id, fake_redis)
+    resp = await client.post(
+        "/api/v1/auth/sms-token", json={"refresh_token": session["refresh_token"]}
+    )
+    assert resp.status_code == 200
+    sms_headers = {"Authorization": "Bearer " + resp.json()["sms_token"]}
+    assert (await client.get("/api/v1/accounts/", headers=sms_headers)).status_code == 401
+    payload = {
+        "sender": "MTN-MoMo",
+        "message_body": "Sent GHS 4.00 to Kojo. Fee: GHS 0.10. Balance: GHS 0.00. Transaction ID: 000198.",
+    }
+    url = "/api/v1/transactions/sms-webhook"
+    assert (await client.post(url, json=payload, headers=sms_headers)).status_code == 201
+    assert (await client.post(url, json=payload, headers=sms_headers)).status_code == 409
+    account = await client.get(f"/api/v1/accounts/{account_id}", headers=headers)
+    assert account.json()["balance"] == "0.00"
+    await logout(user.id, session["refresh_token"], fake_redis)
+    assert (await client.post(url, json=payload, headers=sms_headers)).status_code == 401
+
+
+async def test_sms_routes_by_provider_and_rejects_ambiguous_wallet(
+    client: AsyncClient, make_user
+) -> None:
+    _, mtn, headers = await _setup_momo(client, make_user)
+    url = "/api/v1/transactions/sms-webhook"
+    for number in ("+233 27 123 4567", "0277654321"):
+        wallet = await client.post(
+            "/api/v1/accounts/",
+            headers=headers,
+            json={
+                "name": number,
+                "account_number": number,
+                "account_type": "mobile_money",
+                "provider": "AirtelTigo Money",
+            },
+        )
+        assert wallet.status_code == 201
+        data = {
+            "phone": "0241234567",
+            "sender": "AT Money",
+            "message_body": "Received GHS 20.00 from Adjoa. Transaction ID: 000018.",
+        }
+        result = await client.post(url, headers=headers, json=data)
+        if number.startswith("+"):
+            assert result.status_code == 201
+            assert result.json()["account"]["id"] == wallet.json()["id"]
+            first = wallet.json()["id"]
+        else:
+            assert result.status_code == 404
+            data.update(phone="0271234567", message_body="Sent GHS 1.00 to Ama. Txn ID: 018.")
+            result = await client.post(url, headers=headers, json=data)
+            assert result.status_code == 201
+            assert result.json()["account"]["id"] == first
+    assert (await client.get(f"/api/v1/accounts/{mtn}", headers=headers)).json()[
+        "balance"
+    ] == "100.00"
+
+
+async def test_sms_ignores_untrusted_and_non_transaction_messages(
+    client: AsyncClient, make_user
+) -> None:
+    _, _, headers = await _setup_momo(client, make_user)
+    body = "Received GHS 50 from Kofi. Transaction ID: 15545."
+    for sender, text in [
+        ("FakeMobileMoney", body),
+        ("MobileMoney", "OTP 1234. " + body),
+        ("MobileMoney", "Win GHS 20.00 today!"),
+        ("MobileMoney", "Failed. " + body),
+    ]:
+        resp = await client.post(
+            "/api/v1/transactions/sms-webhook",
+            headers=headers,
+            json={"sender": sender, "message_body": text},
+        )
+        assert_error_response(resp, 422, "UNRECOGNIZED_SMS")

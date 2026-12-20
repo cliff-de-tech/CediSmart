@@ -1,3 +1,4 @@
+import { clearWalletSync } from '../services/walletSync';
 import axios, { AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import * as SecureStore from 'expo-secure-store';
 
@@ -56,6 +57,7 @@ export const getActiveTokens = async (): Promise<{ access: string | null; refres
 };
 
 export const setActiveTokens = async (phone: string, access: string, refresh: string): Promise<void> => {
+  clearWalletSync();
   const sanitized = phone.replace(/[^\w.-]/g, '');
   await SecureStore.setItemAsync('active_session_phone', phone);
   await SecureStore.setItemAsync(`session_access_token_${sanitized}`, access);
@@ -72,6 +74,7 @@ export const clearActiveSession = async (phone: string): Promise<void> => {
   // so the user can switch back to this account later without re-authenticating.
   const activePhone = await getActiveSessionPhone();
   if (activePhone === phone) {
+    clearWalletSync();
     await SecureStore.deleteItemAsync('active_session_phone');
     await SecureStore.deleteItemAsync('access_token');
     await SecureStore.deleteItemAsync('refresh_token');
@@ -169,6 +172,7 @@ apiClient.interceptors.response.use(
         if (activePhone) {
           await clearActiveSession(activePhone);
         } else {
+          clearWalletSync();
           await SecureStore.deleteItemAsync('access_token');
           await SecureStore.deleteItemAsync('refresh_token');
         }

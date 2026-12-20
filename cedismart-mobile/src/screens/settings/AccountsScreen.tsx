@@ -13,7 +13,9 @@ import * as Haptics from 'expo-haptics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useThemeStore } from '../../stores/themeStore';
 import { useAuthStore } from '../../stores/authStore';
-import apiClient from '../../api/client';
+import { configureWalletSync, useWalletStatus, showWalletStatus } from '../../services/walletSync';
+import { requestNotificationPermissions } from '../../utils/notifications';
+import apiClient, { getActiveTokens } from '../../api/client';
 import { formatGHS } from '../../utils/currency';
 import { CoinBackground } from '../../components/shared/CoinBackground';
 import { SupportModal } from '../../components/shared/SupportModal';
@@ -193,37 +195,7 @@ const AccountsScreen = ({ navigation }: any) => {
     enabled: !!user?.id
   });
 
-  // Sync MoMo details to Android SharedPreferences if available
-  useEffect(() => {
-    const updateAndroidSyncConfig = async () => {
-      if (Platform.OS !== 'android') return;
-      if (!NativeModules.MomoSyncModule) return;
-
-      if (accounts && accounts.length > 0) {
-        // Find the first mobile money account
-        const momoAccount = accounts.find((acc) => acc.account_type === 'mobile_money');
-        if (momoAccount && momoAccount.account_number) {
-          try {
-            const token = await SecureStore.getItemAsync('access_token');
-            if (token) {
-              const apiUrl = apiClient.defaults.baseURL || 'https://api.cedismart.com/api/v1';
-              NativeModules.MomoSyncModule.saveConfig(token, momoAccount.account_number, apiUrl);
-              console.log('Android SMS background sync config saved/updated successfully.');
-            }
-          } catch (e) {
-            console.error('Failed to save auto-sync config to Android Preferences', e);
-          }
-          return;
-        }
-      }
-      
-      try {
-        NativeModules.MomoSyncModule.clearConfig();
-      } catch (err) {}
-    };
-
-    updateAndroidSyncConfig();
-  }, [accounts]);
+  const syncStatus = useWalletStatus(state => state.message);
 
   const [refreshing, setRefreshing] = useState(false);
 
@@ -1231,7 +1203,7 @@ const AccountsScreen = ({ navigation }: any) => {
               </TouchableOpacity>
             </View>
 
-            {!(user?.is_premium || user?.is_trial_active) ? (
+            {!(user?.has_premium_access ?? (user?.is_premium || user?.is_trial_active)) ? (
               <View className="items-center py-10 px-4">
                 <View className={`w-16 h-16 rounded-full ${isDark ? 'bg-primary/20' : 'bg-primary/10'} items-center justify-center mb-4`}>
                   <Smartphone size={32} color={isDark ? '#4ade80' : '#16a34a'} />
@@ -1336,11 +1308,11 @@ const AccountsScreen = ({ navigation }: any) => {
                           </Text>
                           <View className={`mt-3 p-3.5 rounded-xl border flex-row justify-between items-center ${isDark ? 'bg-black/25 border-white/15' : 'bg-gray-50 border-gray-100'}`}>
                             <Text className={`font-mono text-xs ${isDark ? 'text-gray-300' : 'text-gray-600'} flex-1`} numberOfLines={1}>
-                              https://api.cedismart.com/api/v1/transactions/sms-webhook
+                              {apiClient.defaults.baseURL}/transactions/sms-webhook
                             </Text>
                             <TouchableOpacity
                               onPress={() => {
-                                Clipboard.setString('https://api.cedismart.com/api/v1/transactions/sms-webhook');
+                                Clipboard.setString(`${apiClient.defaults.baseURL}/transactions/sms-webhook`);
                                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
                                 Alert.alert('Copied', 'Webhook URL copied to clipboard!');
                               }}
@@ -1415,7 +1387,7 @@ const AccountsScreen = ({ navigation }: any) => {
                       <View className={`p-4 rounded-2xl flex-row ${isDark ? 'bg-emerald-500/10 border border-emerald-500/20' : 'bg-emerald-50 border border-emerald-100'}`}>
                         <Info size={18} color="#10B981" className="mr-3 mt-0.5" />
                         <Text className={`flex-1 font-body text-xs leading-5 ${isDark ? 'text-emerald-300' : 'text-emerald-800'}`}>
-                          Android supports background message interception. Granting SMS permissions allows CediSmart to read and automatically log incoming MTN MoMo or Telecel Cash messages instantly.
+                          CediSmart sends matching incoming MTN MoMo, Telecel Cash and AT Money confirmations to your CediSmart account. It does not scan your old inbox.
                         </Text>
                       </View>
 
@@ -1425,7 +1397,7 @@ const AccountsScreen = ({ navigation }: any) => {
                           Automated Background Listening
                         </Text>
                         <Text className={`text-xs text-center mt-1 px-4 leading-relaxed ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                          Once enabled, transaction notifications will appear instantly when you receive a Mobile Money alert SMS.
+                          {syncStatus || 'Link one wallet per network. Android notifications can show sync results without displaying amounts.'}
                         </Text>
                       </View>
 
@@ -1433,19 +1405,31 @@ const AccountsScreen = ({ navigation }: any) => {
                         onPress={async () => {
                           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
                           try {
-                            const granted = await PermissionsAndroid.requestMultiple([
-                              PermissionsAndroid.PERMISSIONS.RECEIVE_SMS,
-                              PermissionsAndroid.PERMISSIONS.READ_SMS,
-                            ]);
-                            if (
-                              granted['android.permission.RECEIVE_SMS'] === PermissionsAndroid.RESULTS.GRANTED &&
-                              granted['android.permission.READ_SMS'] === PermissionsAndroid.RESULTS.GRANTED
-                            ) {
-                              Alert.alert('Permission Granted', 'CediSmart is now configured to auto-log your MoMo messages in the background!');
-                              setShowSyncModal(false);
-                            } else {
-                              Alert.alert('Permission Denied', 'Please grant SMS permissions in settings to enable automated background sync.');
+                            if (!user || !accounts?.some(a => a.account_type === 'mobile_money')) {
+                              Alert.alert('Link a wallet first', 'Add a mobile money wallet for your network in Accounts.');
+                              return;
                             }
+                            if (Platform.OS !== 'android' || !NativeModules.MomoSyncModule) {
+                              Alert.alert('Android build required', 'Install the CediSmart Android app to enable this feature.');
+                              return;
+                            }
+                            const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECEIVE_SMS);
+                            if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+                              Alert.alert('Permission denied', 'Allow incoming SMS in Android settings to enable sync.');
+                              return;
+                            }
+                            const { refresh } = await getActiveTokens();
+                            const error = await configureWalletSync(user, refresh, apiClient.defaults.baseURL);
+                            if (error) {
+                              showWalletStatus(error);
+                              Alert.alert('Sync setup incomplete', error);
+                              return;
+                            }
+                            const notify = await requestNotificationPermissions().catch(() => false);
+                            showWalletStatus('Listening for new wallet confirmations.');
+                            Alert.alert('Wallet sync enabled', !NativeModules.MomoSyncModule.configure
+                              ? 'Check for updates to get the latest sender filters and sync notifications.'
+                              : notify ? 'Android will show sync results.' : 'Return here for sync results or allow notifications.');
                           } catch (err) {
                             Alert.alert('Error', 'Failed to request permissions.');
                           }

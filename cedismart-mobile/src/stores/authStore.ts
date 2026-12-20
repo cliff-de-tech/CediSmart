@@ -1,3 +1,4 @@
+import { clearWalletSync } from '../services/walletSync';
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
@@ -77,7 +78,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     saveAcc();
   },
   
-  logout: () => set({ user: null, isAuthenticated: false, isLoading: false }),
+  logout: () => {
+    clearWalletSync();
+    set({ user: null, isAuthenticated: false, isLoading: false });
+  },
   
   updateUser: (updatedFields) => 
     set((state) => {

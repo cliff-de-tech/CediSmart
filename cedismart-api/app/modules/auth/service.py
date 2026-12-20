@@ -185,6 +185,14 @@ async def refresh_access_token(
     Raises:
         AppException 401: If the refresh token is invalid, expired, or revoked.
     """
+    user_id, _, _ = await validate_refresh_session(refresh_token_str, redis)
+    return create_access_token(user_id)
+
+
+async def validate_refresh_session(
+    refresh_token_str: str, redis: aioredis.Redis
+) -> tuple[uuid.UUID, str, int]:
+    """Validate the refresh token and return its user, session ID and expiry."""
     _invalid = AppException(
         status_code=401,
         error_code="INVALID_REFRESH_TOKEN",
@@ -201,7 +209,8 @@ async def refresh_access_token(
 
     user_id = payload.get("sub")
     jti = payload.get("jti")
-    if user_id is None or jti is None:
+    expires_at = payload.get("exp")
+    if user_id is None or not isinstance(jti, str) or not isinstance(expires_at, int):
         raise _invalid
 
     # Verify the refresh token is still in Redis (not revoked)
@@ -210,7 +219,7 @@ async def refresh_access_token(
     if not exists:
         raise _invalid
 
-    return create_access_token(uuid.UUID(str(user_id)))
+    return uuid.UUID(str(user_id)), jti, expires_at
 
 
 # ---------------------------------------------------------------------------

@@ -39,6 +39,7 @@ from app.modules.transactions.schemas import (
     TransactionUpdateRequest,
 )
 from app.modules.transactions.sms_parser import parse_sms as fast_parse_sms
+from app.modules.transactions.sms_parser import wallet_network
 
 logger = logging.getLogger(__name__)
 
@@ -915,122 +916,97 @@ async def parse_and_log_sms(
     redis: aioredis.Redis,
 ) -> Transaction:
     """Parse a transaction SMS and automatically record it in the ledger."""
-    # 1. Clean and normalize phone number
-    clean_phone = phone.strip().replace(" ", "").replace("-", "")
-    if clean_phone.startswith("+233"):
-        clean_phone = "0" + clean_phone[4:]  # convert +233240123456 to 0240123456
+    parsed = fast_parse_sms(sender, sms_text)
+    if not parsed:
+        raise AppException(
+            status_code=422,
+            error_code="UNRECOGNIZED_SMS",
+            message="This message is not a supported wallet confirmation.",
+        )
 
-    # 2. Find the corresponding FinancialAccount
-    stmt = select(FinancialAccount).where(
-        FinancialAccount.user_id == user_id,
-        FinancialAccount.is_active == True,
-        FinancialAccount.account_number == clean_phone,
+    # Legacy clients send the first linked number for every carrier. Never
+    # credit a different network or guess between two wallets on one network.
+    network = wallet_network(sender, sender=True)
+    rows = await db.scalars(
+        select(FinancialAccount)
+        .where(
+            FinancialAccount.user_id == user_id,
+            FinancialAccount.is_active.is_(True),
+            FinancialAccount.account_type == "mobile_money",
+        )
+        .order_by(FinancialAccount.id)
+        .with_for_update()
     )
-    result = await db.execute(stmt)
-    account = result.scalar_one_or_none()
+    candidates = [a for a in rows if wallet_network(a.provider or "") == network]
 
-    if not account:
-        # Fallback: match by provider/carrier name if phone is not matched
-        provider_hint = None
-        if (
-            "mobilemoney" in sender.lower()
-            or "mtnmomo" in sender.lower()
-            or "mtn" in sender.lower()
-        ):
-            provider_hint = "MTN MoMo"
-        elif "telecel" in sender.lower() or "voda" in sender.lower():
-            provider_hint = "Telecel Cash"
+    def local_number(value: str) -> str:
+        digits = "".join(c for c in value if c.isdigit())
+        return "0" + digits[3:] if digits.startswith("233") else digits
 
-        if provider_hint:
-            stmt = select(FinancialAccount).where(
-                FinancialAccount.user_id == user_id,
-                FinancialAccount.is_active == True,
-                FinancialAccount.account_type == "mobile_money",
-                FinancialAccount.provider == provider_hint,
-            )
-            result = await db.execute(stmt)
-            account = result.scalar_one_or_none()
-
-    if not account:
+    if len(candidates) > 1 and local_number(phone):
+        candidates = [
+            a for a in candidates if local_number(a.account_number or "") == local_number(phone)
+        ]
+    if len(candidates) != 1:
         raise AppException(
             status_code=404,
             error_code="ACCOUNT_NOT_FOUND",
-            message=f"No linked Mobile Money account found for provider matching '{sender}' and phone number '{phone}'.",
+            message="Link one matching mobile money wallet or specify its number.",
         )
-
-    # 3. Parse SMS (using regex first, falling back to Gemini)
-    parsed = fast_parse_sms(sender, sms_text)
-    if not parsed:
-        res_gemini = await parse_sms_with_gemini(sms_content=sms_text, db=db, user_id=user_id)
-        parsed = {
-            "amount": float(res_gemini["amount"]),
-            "fee": 0.0,
-            "transaction_type": res_gemini["transaction_type"],
-            "description": res_gemini["description"],
-            "reference_id": f"sms_{int(datetime.now(UTC).timestamp())}",
-            "new_balance": 0.0,
-        }
-        category_id = res_gemini["category_id"]
-    else:
-        # Resolve category
-        category_name = (
-            "Mobile Money Received" if parsed["transaction_type"] == "income" else "Other Expense"
-        )
-
-        # Check system or user category
-        cat_stmt = select(Category).where(
-            or_(Category.user_id == user_id, Category.is_system == True),
-            Category.category_type == parsed["transaction_type"],
-            func.lower(Category.name) == category_name.lower(),
-        )
-        cat_res = await db.execute(cat_stmt)
-        cat_obj = cat_res.scalar_one_or_none()
-
-        if not cat_obj:
-            # Fallback to any category for this type
-            cat_stmt = select(Category).where(
-                or_(Category.user_id == user_id, Category.is_system == True),
-                Category.category_type == parsed["transaction_type"],
-            )
-            cat_res = await db.execute(cat_stmt)
-            cat_obj = cat_res.scalar_one_or_none()
-
-        if not cat_obj:
-            # Create on the fly
-            cat_obj = Category(
-                user_id=user_id,
-                name=category_name,
-                icon="wallet-outline" if parsed["transaction_type"] == "income" else "card-outline",
-                color="#9C27B0" if parsed["transaction_type"] == "income" else "#9E9E9E",
-                category_type=parsed["transaction_type"],
-                is_system=False,
-            )
-            db.add(cat_obj)
-            await db.flush()
-
-        category_id = cat_obj.id
-
-    # 4. Check for duplicate transaction Ref ID to ensure idempotency
+    account = candidates[0]
     ref_id = parsed["reference_id"]
-    tx_dup_stmt = select(Transaction).where(
-        Transaction.user_id == user_id,
-        Transaction.account_id == account.id,
-        or_(Transaction.notes.like(f"%{ref_id}%"), Transaction.description.like(f"%{ref_id}%")),
+    client_id = uuid.uuid5(account.id, f"sms:{ref_id}")
+    # Existing entries predate client_id. Match their full reference suffix,
+    # including when a payment also produced a separate fee entry.
+    duplicate = await db.scalar(
+        select(Transaction.id)
+        .where(
+            Transaction.user_id == user_id,
+            Transaction.account_id == account.id,
+            or_(
+                Transaction.client_id == client_id, Transaction.notes.endswith(f" | Ref: {ref_id}")
+            ),
+        )
+        .limit(1)
     )
-    dup_res = await db.execute(tx_dup_stmt)
-    if dup_res.scalar_one_or_none():
+    if duplicate:
         raise AppException(
             status_code=409,
             error_code="TRANSACTION_ALREADY_LOGGED",
-            message=f"Transaction with Reference ID {ref_id} has already been logged.",
+            message="This wallet transaction has already been logged.",
         )
 
-    # 5. Create transaction
-    notes = f"Parsed from SMS: {sms_text} | Ref: {ref_id}"
+    tx_type = parsed["transaction_type"]
+    category_name = "Mobile Money Received" if tx_type == "income" else "Other Expense"
+    cat_obj = await db.scalar(
+        select(Category)
+        .where(
+            or_(Category.user_id == user_id, Category.is_system.is_(True)),
+            Category.category_type == tx_type,
+            func.lower(Category.name) == category_name.lower(),
+        )
+        .order_by(Category.is_system)
+        .limit(1)
+    )
+    if not cat_obj:
+        cat_obj = Category(
+            user_id=user_id,
+            name=category_name,
+            icon="wallet-outline",
+            color="#9C27B0",
+            category_type=tx_type,
+            is_system=False,
+        )
+        db.add(cat_obj)
+        await db.flush()
+    category_id = cat_obj.id
+
+    notes = f"Mobile money SMS | Ref: {ref_id}"
     tx = Transaction(
         user_id=user_id,
         account_id=account.id,
         category_id=category_id,
+        client_id=client_id,
         amount=parsed["amount"],
         transaction_type=parsed["transaction_type"],
         description=parsed["description"],
@@ -1039,15 +1015,14 @@ async def parse_and_log_sms(
     )
     db.add(tx)
 
-    # Save Fee Transaction (if fee > 0 and transaction is an expense)
-    if parsed["fee"] > 0 and parsed["transaction_type"] == "expense":
+    if parsed["fee"] > 0:
         stmt_fee = select(Category).where(
             or_(Category.user_id == user_id, Category.is_system == True),
             Category.category_type == "expense",
             func.lower(Category.name) == "mobile money fees",
         )
         fee_cat_res = await db.execute(stmt_fee)
-        fee_cat = fee_cat_res.scalar_one_or_none()
+        fee_cat = fee_cat_res.scalars().first()
 
         if not fee_cat:
             # Create on the fly
@@ -1078,8 +1053,8 @@ async def parse_and_log_sms(
 
     await db.flush()
 
-    # 6. Reconcile Balance
-    if parsed["new_balance"] > 0:
+    # Zero is a valid closing balance. If absent, rely on the ledger delta.
+    if parsed["new_balance"] is not None:
         current_balances = await _compute_balances(user_id, db, [account.id])
         curr_bal = current_balances.get(account.id, Decimal("0.00"))
 
@@ -1089,10 +1064,7 @@ async def parse_and_log_sms(
             account.opening_balance = Decimal(str(account.opening_balance)) + diff
             await db.flush()
 
-    # Invalidate cache
-    await redis.delete(f"{SUMMARY_CACHE_PREFIX}{user_id}")
-    await invalidate_budget_cache(user_id, date.today().year, date.today().month, redis)
-    await invalidate_report_cache(user_id, date.today().year, date.today().month, redis)
+    await _invalidate_caches(user_id, date.today(), redis)
 
     # Reload transaction
     stmt_reload = (

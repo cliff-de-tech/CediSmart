@@ -503,3 +503,20 @@ npm run type-check
 ## License
 
 Proprietary — © 2026 CediSmart. All rights reserved.
+
+### Android wallet sync and updates
+
+In **Accounts → Configure SMS Auto-Sync**, link one mobile money account per network, allow incoming SMS and optionally allow notifications. An active trial or Pro subscription is required. The receiver processes new confirmations only. It joins multipart SMS, filters by sender and content on the phone, then queues matching messages for the authenticated API over HTTPS. It does not scan the inbox. The sync credential expires with the sign-in session and is limited to the SMS webhook.
+
+The server recognizes MobileMoney and MTN-MoMo, T-CASH and Telecel/Vodafone Cash, and AT Money and AirtelTigo Money variants. AT sender names still need confirmation on a real SIM. A transaction ID and a supported transaction format are required. Unknown senders, promotions, loan notices and one-time codes are excluded. Sender IDs can be spoofed. Compare entries against your wallet statement. If multiple wallets use the same provider, Android will report an ambiguous match instead of picking one. The latest result appears in the Android tab under SMS Auto-Sync.
+
+#### Release from a phone
+
+1. Deploy the API revision with `/auth/sms-token` and `/transactions/sms-webhook`. Check that the existing EAS project has the original Android signing key. Save an Expo access token as the GitHub Actions repository secret `EXPO_TOKEN`.
+2. On GitHub, go to **Actions → CediSmart Android release → Run workflow** on **main**. Select **preview-apk**. It builds and publishes the signed APK to the public **android-preview** prerelease. Each build needs a higher `expo.android.versionCode` and each native runtime change needs a new `expo.version`.
+3. For phones on the original preview 2.0.0, run **preview-2.0.0-bridge** once after the APK is available. Check for updates and restart. Check again to download the APK in the browser and open it. If the original build lacks the preview channel, open the APK from the GitHub prerelease directly. Keep the existing app installed. A signing mismatch requires a correctly signed build.
+4. Use **preview-ota** or **production-ota** for later compatible JavaScript and asset updates. These target the matching EAS channel and runtime. Expo downloads compatible updates on launch for the next startup. The Settings button can apply them immediately. Native production builds use Google Play.
+
+On preview 2.1.0 and later, automatic checks offer new APKs at most once per build. Manual checks are always available. If Android asks, allow installation from CediSmart and retry. The app verifies the release digest, package, version and signing certificate before opening the Android installer. Android requires confirmation.
+
+For a device smoke test, verify a new payment and a receipt on separate providers, repeat after 15 minutes with the app closed, then check that each account and net worth refresh on resume. Confirm a promotional SMS creates no entry. Test a same-key higher-version APK on a spare device before distributing to users.

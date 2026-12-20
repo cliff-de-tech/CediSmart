@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.dependencies import CurrentUser
 from app.core.redis import get_redis
+from app.core.security import create_sms_token
 from app.modules.auth import service
 from app.modules.auth.models import User
 from app.modules.auth.schemas import (
@@ -207,3 +208,12 @@ async def pin_reset_confirm(
         db=db,
     )
     return MessageResponse(message="PIN updated successfully")
+
+
+@router.post("/sms-token", summary="Issue a session-bound token only for wallet SMS sync")
+@limiter.limit("30/15minutes")
+async def sms_token(
+    request: Request, body: TokenRefreshRequest, redis: RedisConn
+) -> dict[str, str]:
+    user_id, session, expiry = await service.validate_refresh_session(body.refresh_token, redis)
+    return {"user_id": str(user_id), "sms_token": create_sms_token(user_id, session, expiry)}
