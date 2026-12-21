@@ -8,18 +8,20 @@ Business rules enforced here:
 - PIN and phone are never returned in any response.
 """
 
+import contextlib
 import time
 import uuid
 from typing import Any
 
 import httpx
 import redis.asyncio as aioredis
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.modules.auth.models import User, UserDeviceToken
+from app.modules.users.photos import normalize_photo
 from app.modules.users.schemas import (
     BugReportRequest,
     DeviceTokenRegisterRequest,
@@ -48,6 +50,36 @@ async def get_current_user(
     return user
 
 
+async def recover_photo(user: User, photo: str, db: AsyncSession) -> None:
+    # A concurrent replacement or removal must win over a stale device or Redis.
+    await db.execute(
+        update(User)
+        .where(User.id == user.id, User.avatar_url.is_(None))
+        .values(avatar_url=photo)
+        .execution_options(synchronize_session=False)
+    )
+    await db.refresh(user, ["avatar_url"])
+
+
+async def recover_redis_photo(user: User, redis: aioredis.Redis, db: AsyncSession) -> None:
+    if user.avatar_url is not None:
+        return
+    key = f"user_avatar:{user.id}"
+    try:
+        raw = await redis.get(key)
+        if not raw:
+            return
+        photo = await normalize_photo(raw.decode() if isinstance(raw, bytes) else raw)
+    except (aioredis.RedisError, OSError, UnicodeError, AppException):
+        # Old builds also stored device paths and placeholder URLs.
+        return
+    await recover_photo(user, photo, db)
+    # Keep the legacy copy until the durable write succeeds.
+    await db.commit()
+    with contextlib.suppress(aioredis.RedisError, OSError):
+        await redis.delete(key)
+
+
 async def update_current_user(
     user_id: uuid.UUID,
     payload: UserUpdateRequest,
@@ -59,6 +91,19 @@ async def update_current_user(
     email uniqueness is enforced by a DB constraint — surfaces as 409.
     """
     user = await get_current_user(user_id, db)
+
+    if "avatar_url" in payload.model_fields_set:
+        if payload.avatar_owner_id is not None and payload.avatar_owner_id != user_id:
+            raise AppException(
+                status_code=409,
+                error_code="ACCOUNT_CHANGED",
+                message="Sign in to the same account.",
+            )
+        if payload.avatar_if_missing:
+            if user.avatar_url is None and payload.avatar_url:
+                await recover_photo(user, await normalize_photo(payload.avatar_url), db)
+        else:
+            user.avatar_url = await normalize_photo(payload.avatar_url or "")
 
     if payload.full_name is not None:
         user.full_name = payload.full_name
@@ -97,6 +142,7 @@ async def delete_current_user(
     This is irreversible.
     """
     user = await get_current_user(user_id, db)
+    await redis.delete(f"user_avatar:{user_id}")
     await db.delete(user)
     await db.flush()
 

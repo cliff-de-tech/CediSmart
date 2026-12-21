@@ -4,6 +4,7 @@ All endpoints live under ``/api/v1/users`` (prefix set in ``main.py``).
 Every endpoint requires a valid JWT access token via the CurrentUser dependency.
 """
 
+import contextlib
 from typing import Annotated
 
 import redis.asyncio as aioredis
@@ -52,16 +53,8 @@ async def get_me(
     primary identity and they already know it.
     """
     user = await service.get_current_user(user_id=user_id, db=db)
-    resp = UserResponse.model_validate(user)
-    try:
-        raw_avatar = await redis.get(f"user_avatar:{user_id}")
-        if raw_avatar:
-            resp.avatar_url = (
-                raw_avatar.decode("utf-8") if isinstance(raw_avatar, bytes) else str(raw_avatar)
-            )
-    except Exception:  # nosec B110
-        pass
-    return resp
+    await service.recover_redis_photo(user, redis, db)
+    return UserResponse.model_validate(user)
 
 
 # ---------------------------------------------------------------------------
@@ -86,24 +79,12 @@ async def update_me(
     phone and PIN cannot be changed via this endpoint.
     """
     user = await service.update_current_user(user_id=user_id, payload=body, db=db)
-    resp = UserResponse.model_validate(user)
-    try:
-        if body.avatar_url is not None:
-            if body.avatar_url == "":
-                await redis.delete(f"user_avatar:{user_id}")
-                resp.avatar_url = None
-            else:
-                await redis.set(f"user_avatar:{user_id}", body.avatar_url)
-                resp.avatar_url = body.avatar_url
-        else:
-            raw_avatar = await redis.get(f"user_avatar:{user_id}")
-            if raw_avatar:
-                resp.avatar_url = (
-                    raw_avatar.decode("utf-8") if isinstance(raw_avatar, bytes) else str(raw_avatar)
-                )
-    except Exception:  # nosec B110
-        pass
-    return resp
+    if "avatar_url" in body.model_fields_set:
+        with contextlib.suppress(aioredis.RedisError, OSError):
+            await redis.delete(f"user_avatar:{user_id}")
+    else:
+        await service.recover_redis_photo(user, redis, db)
+    return UserResponse.model_validate(user)
 
 
 # ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import TIMESTAMP, Boolean, ForeignKey, String, text
+from sqlalchemy import TIMESTAMP, Boolean, ForeignKey, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base, TimestampMixin
@@ -29,6 +29,8 @@ class User(TimestampMixin, Base):
     )
     email: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
     full_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # NULL allows one-time recovery from legacy storage. Empty means explicitly removed.
+    avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     pin_hash: Mapped[str] = mapped_column(String(60), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, server_default="GHS")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))

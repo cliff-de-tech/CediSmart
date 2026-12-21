@@ -6,6 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
+from app.modules.users.photos import MAX_LENGTH
+
 SUPPORTED_CURRENCIES = {"GHS", "USD", "EUR", "GBP"}
 
 
@@ -19,7 +21,9 @@ class UserUpdateRequest(BaseModel):
     email: EmailStr | None = None
     currency: str | None = Field(None, min_length=3, max_length=3)
     is_premium: bool | None = None
-    avatar_url: str | None = Field(None, max_length=2_000_000)
+    avatar_url: str | None = Field(None, max_length=MAX_LENGTH)
+    avatar_owner_id: uuid.UUID | None = None
+    avatar_if_missing: bool = False
 
     @field_validator("currency")
     @classmethod
@@ -55,6 +59,7 @@ class UserResponse(BaseModel):
     kyc_verified: bool
     ghana_card: str | None
     avatar_url: str | None = None
+    avatar_initialized: bool = False
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -77,7 +82,8 @@ class UserResponse(BaseModel):
                 "has_premium_access": data.has_premium_access,
                 "kyc_verified": data.kyc_verified,
                 "ghana_card": data.ghana_card,
-                "avatar_url": getattr(data, "avatar_url", None),
+                "avatar_url": data.avatar_url or None,
+                "avatar_initialized": data.avatar_url is not None,
                 "created_at": data.created_at,
             }
         return data
