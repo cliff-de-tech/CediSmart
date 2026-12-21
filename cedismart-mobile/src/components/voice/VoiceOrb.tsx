@@ -1,406 +1,87 @@
 import React, { useEffect } from 'react';
-import { View, StyleSheet, Dimensions } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withRepeat,
-  withTiming,
-  withSequence,
-  withSpring,
-  Easing,
-  interpolate,
+  useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming,
 } from 'react-native-reanimated';
-import { LinearGradient } from 'expo-linear-gradient';
+import Svg, { Circle, Defs, RadialGradient, Stop } from 'react-native-svg';
 
 export type VoiceState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'executed';
 
 interface VoiceOrbProps {
   state: VoiceState;
-  audioLevel?: number; // 0.0 to 1.0 for live mic/speech amplitude
+  audioLevel?: number;
   size?: number;
-  interruptedTrigger?: number; // Increments on tap-to-interrupt to trigger shockwave
+  interruptedTrigger?: number;
 }
 
-export const VoiceOrb: React.FC<VoiceOrbProps> = ({
-  state,
-  audioLevel = 0,
-  size = 180,
-  interruptedTrigger = 0,
-}) => {
-  // Shared animation values
-  const scale = useSharedValue(1);
-  const ring1Scale = useSharedValue(1);
-  const ring1Opacity = useSharedValue(0.4);
-  const ring2Scale = useSharedValue(1);
-  const ring2Opacity = useSharedValue(0.2);
-  const ring3Scale = useSharedValue(1);
-  const ring3Opacity = useSharedValue(0.1);
-  const rotation = useSharedValue(0);
-  const glowIntensity = useSharedValue(0.8);
-
-  // Shockwave ripple animation on tap-to-interrupt
-  const rippleScale = useSharedValue(1);
-  const rippleOpacity = useSharedValue(0);
-
+export function VoiceOrb({ state, audioLevel = 0, size = 126, interruptedTrigger = 0 }: VoiceOrbProps) {
+  const pulse = useSharedValue(0);
+  const level = useSharedValue(0);
+  const interrupt = useSharedValue(0);
   useEffect(() => {
-    if (interruptedTrigger > 0) {
-      rippleScale.value = 1;
-      rippleOpacity.value = 0.85;
-      rippleScale.value = withTiming(2.4, { duration: 420, easing: Easing.out(Easing.cubic) });
-      rippleOpacity.value = withTiming(0, { duration: 420 });
-      scale.value = withSequence(
-        withTiming(0.86, { duration: 80, easing: Easing.inOut(Easing.ease) }),
-        withSpring(1.0, { damping: 10, stiffness: 220 })
-      );
+    const duration = state === 'thinking' ? 540 : state === 'idle' ? 2200 : 1150;
+    pulse.value = 0;
+    pulse.value = withRepeat(withTiming(1, { duration }), -1, true);
+  }, [state]);
+  useEffect(() => {
+    level.value = withTiming(Math.min(1, Math.max(0, audioLevel)), { duration: 85 });
+  }, [audioLevel]);
+  useEffect(() => {
+    if (interruptedTrigger) {
+      interrupt.value = withSequence(withTiming(1, { duration: 80 }), withTiming(0, { duration: 270 }));
     }
   }, [interruptedTrigger]);
 
-  useEffect(() => {
-    switch (state) {
-      case 'idle':
-        // Gentle ambient breathing
-        scale.value = withRepeat(
-          withTiming(1.05, { duration: 2400, easing: Easing.inOut(Easing.ease) }),
-          -1,
-          true
-        );
-        ring1Scale.value = withRepeat(
-          withTiming(1.2, { duration: 2400, easing: Easing.inOut(Easing.ease) }),
-          -1,
-          true
-        );
-        ring1Opacity.value = withRepeat(
-          withTiming(0.25, { duration: 2400, easing: Easing.inOut(Easing.ease) }),
-          -1,
-          true
-        );
-        ring2Scale.value = 1.35;
-        ring2Opacity.value = 0.1;
-        ring3Scale.value = 1.5;
-        ring3Opacity.value = 0.05;
-        rotation.value = withRepeat(
-          withTiming(360, { duration: 25000, easing: Easing.linear }),
-          -1,
-          false
-        );
-        break;
-
-      case 'listening':
-        // Active reactive breathing expanding as user speaks
-        scale.value = withRepeat(
-          withTiming(1.12, { duration: 1100, easing: Easing.inOut(Easing.ease) }),
-          -1,
-          true
-        );
-        ring1Scale.value = withRepeat(
-          withTiming(1.38, { duration: 1200, easing: Easing.out(Easing.ease) }),
-          -1,
-          true
-        );
-        ring1Opacity.value = withRepeat(
-          withTiming(0.55, { duration: 1200, easing: Easing.out(Easing.ease) }),
-          -1,
-          true
-        );
-        ring2Scale.value = withRepeat(
-          withTiming(1.65, { duration: 1500, easing: Easing.out(Easing.ease) }),
-          -1,
-          true
-        );
-        ring2Opacity.value = withRepeat(
-          withTiming(0.3, { duration: 1500, easing: Easing.out(Easing.ease) }),
-          -1,
-          true
-        );
-        ring3Scale.value = withRepeat(
-          withTiming(1.9, { duration: 1800, easing: Easing.out(Easing.ease) }),
-          -1,
-          true
-        );
-        ring3Opacity.value = withRepeat(
-          withTiming(0.18, { duration: 1800, easing: Easing.out(Easing.ease) }),
-          -1,
-          true
-        );
-        rotation.value = withRepeat(
-          withTiming(360, { duration: 16000, easing: Easing.linear }),
-          -1,
-          false
-        );
-        break;
-
-      case 'thinking':
-        // Rapid concentric spin and tense pulsing
-        scale.value = withRepeat(
-          withTiming(1.08, { duration: 600, easing: Easing.inOut(Easing.ease) }),
-          -1,
-          true
-        );
-        ring1Scale.value = withRepeat(
-          withTiming(1.28, { duration: 700, easing: Easing.inOut(Easing.ease) }),
-          -1,
-          true
-        );
-        ring1Opacity.value = 0.6;
-        ring2Scale.value = withRepeat(
-          withTiming(1.5, { duration: 900, easing: Easing.inOut(Easing.ease) }),
-          -1,
-          true
-        );
-        ring2Opacity.value = 0.35;
-        rotation.value = withRepeat(
-          withTiming(360, { duration: 3000, easing: Easing.linear }),
-          -1,
-          false
-        );
-        break;
-
-      case 'speaking':
-        // Wave-like dynamic audio pulse
-        scale.value = withRepeat(
-          withSequence(
-            withTiming(1.15, { duration: 380, easing: Easing.out(Easing.quad) }),
-            withTiming(0.96, { duration: 420, easing: Easing.in(Easing.quad) })
-          ),
-          -1,
-          true
-        );
-        ring1Scale.value = withRepeat(
-          withTiming(1.45, { duration: 550, easing: Easing.out(Easing.ease) }),
-          -1,
-          true
-        );
-        ring1Opacity.value = withRepeat(
-          withTiming(0.65, { duration: 550, easing: Easing.out(Easing.ease) }),
-          -1,
-          true
-        );
-        ring2Scale.value = withRepeat(
-          withTiming(1.78, { duration: 750, easing: Easing.out(Easing.ease) }),
-          -1,
-          true
-        );
-        ring2Opacity.value = withRepeat(
-          withTiming(0.35, { duration: 750, easing: Easing.out(Easing.ease) }),
-          -1,
-          true
-        );
-        ring3Scale.value = withRepeat(
-          withTiming(2.1, { duration: 950, easing: Easing.out(Easing.ease) }),
-          -1,
-          true
-        );
-        ring3Opacity.value = withRepeat(
-          withTiming(0.2, { duration: 950, easing: Easing.out(Easing.ease) }),
-          -1,
-          true
-        );
-        rotation.value = withRepeat(
-          withTiming(360, { duration: 12000, easing: Easing.linear }),
-          -1,
-          false
-        );
-        break;
-
-      case 'executed':
-        // Spring bounce pop on successful action execution
-        scale.value = withSequence(
-          withSpring(1.3, { damping: 10, stiffness: 180 }),
-          withSpring(1.0, { damping: 12, stiffness: 120 })
-        );
-        ring1Scale.value = withSequence(
-          withTiming(1.9, { duration: 400 }),
-          withTiming(1.2, { duration: 400 })
-        );
-        ring1Opacity.value = withSequence(
-          withTiming(0.8, { duration: 200 }),
-          withTiming(0.2, { duration: 600 })
-        );
-        break;
-    }
-  }, [state]);
-
-  // Dedicated shared value driven by live microphone audio amplitude
-  const liveAudioLevel = useSharedValue(0);
-
-  useEffect(() => {
-    liveAudioLevel.value = withTiming(audioLevel, {
-      duration: 70,
-      easing: Easing.out(Easing.quad),
-    });
-  }, [audioLevel]);
-
-  const coreAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [
-      { scale: scale.value + liveAudioLevel.value * 0.45 },
-      { rotate: `${rotation.value}deg` },
-    ],
+  const halo = useAnimatedStyle(() => ({
+    transform: [{ scale: 1 + pulse.value * 0.05 + level.value * 0.12 + interrupt.value * 0.18 }],
+    opacity: 0.65 + 0.35 * pulse.value,
   }));
-
-  const ring1AnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: ring1Scale.value + liveAudioLevel.value * 0.65 }],
-    opacity: Math.min(0.9, ring1Opacity.value + liveAudioLevel.value * 0.35),
+  const core = useAnimatedStyle(() => ({
+    transform: [{ scale: 1 + pulse.value * 0.025 + level.value * 0.055 - interrupt.value * 0.1 }],
   }));
-
-  const ring2AnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: ring2Scale.value + liveAudioLevel.value * 0.9 }],
-    opacity: Math.min(0.7, ring2Opacity.value + liveAudioLevel.value * 0.25),
+  const wave = useAnimatedStyle(() => ({
+    transform: [{ scaleY: 0.84 + level.value * 0.58 + 0.16 * pulse.value }],
   }));
-
-  const ring3AnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: ring3Scale.value + liveAudioLevel.value * 1.2 }],
-    opacity: Math.min(0.5, ring3Opacity.value + liveAudioLevel.value * 0.2),
-  }));
-
-  // Gradient themes matching ChatGPT Voice with CediSmart Emerald aesthetic
-  const getGradientColors = (): [string, string, string] => {
-    switch (state) {
-      case 'listening':
-        // Vibrant emerald / cyan aura
-        return ['#10B981', '#059669', '#047857'];
-      case 'thinking':
-        // Amber / emerald shimmer
-        return ['#34D399', '#059669', '#10B981'];
-      case 'speaking':
-        // Radiant emerald / teal
-        return ['#6EE7B7', '#10B981', '#065F46'];
-      case 'executed':
-        // Golden emerald victory
-        return ['#FBBF24', '#10B981', '#047857'];
-      case 'idle':
-      default:
-        // Calm obsidian / deep emerald
-        return ['#059669', '#047857', '#064E3B'];
-    }
-  };
-
-  const colors = getGradientColors();
 
   return (
-    <View style={[styles.container, { width: size * 2.2, height: size * 2.2 }]}>
-      {/* Outer Ripple Wave 3 */}
-      <Animated.View
-        style={[
-          styles.ring,
-          {
-            width: size,
-            height: size,
-            borderRadius: size / 2,
-            borderColor: colors[0],
-            backgroundColor: `${colors[0]}15`,
-          },
-          ring3AnimatedStyle,
-        ]}
-      />
-
-      {/* Middle Ripple Wave 2 */}
-      <Animated.View
-        style={[
-          styles.ring,
-          {
-            width: size,
-            height: size,
-            borderRadius: size / 2,
-            borderColor: colors[1],
-            backgroundColor: `${colors[1]}25`,
-          },
-          ring2AnimatedStyle,
-        ]}
-      />
-
-      {/* Inner Ripple Wave 1 */}
-      <Animated.View
-        style={[
-          styles.ring,
-          {
-            width: size,
-            height: size,
-            borderRadius: size / 2,
-            borderColor: colors[0],
-            backgroundColor: `${colors[0]}35`,
-          },
-          ring1AnimatedStyle,
-        ]}
-      />
-
-      {/* Tap-to-Interrupt Ripple Shockwave */}
-      <Animated.View
-        style={[
-          styles.ring,
-          {
-            width: size,
-            height: size,
-            borderRadius: size / 2,
-            borderWidth: 2.5,
-            borderColor: '#34d399',
-            backgroundColor: 'rgba(52, 211, 153, 0.25)',
-          },
-          useAnimatedStyle(() => ({
-            transform: [{ scale: rippleScale.value }],
-            opacity: rippleOpacity.value,
-          })),
-        ]}
-      />
-
-      {/* Main Core Orb */}
-      <Animated.View
-        style={[
-          styles.coreOrb,
-          {
-            width: size,
-            height: size,
-            borderRadius: size / 2,
-            shadowColor: colors[0],
-          },
-          coreAnimatedStyle,
-        ]}
-      >
-        <LinearGradient
-          colors={colors}
-          start={{ x: 0.1, y: 0.1 }}
-          end={{ x: 0.9, y: 0.9 }}
-          style={styles.gradient}
-        >
-          {/* Inner Light Reflection Sphere (Liquid Glass 3D Effect) */}
-          <View
-            style={[
-              styles.innerReflection,
-              {
-                width: size * 0.45,
-                height: size * 0.45,
-                borderRadius: (size * 0.45) / 2,
-              },
-            ]}
-          />
-        </LinearGradient>
+    <View style={[styles.center, { width: size * 1.48, height: size * 1.48 }]}>
+      <Animated.View style={[styles.ring, styles.center, halo, { width: size * 1.32, height: size * 1.32 }]}>
+        <View style={[styles.ring, { width: size * 1.14, height: size * 1.14 }]} />
+      </Animated.View>
+      <Animated.View style={[styles.center, styles.glow, { borderRadius: size / 2 }, core]}>
+        <Svg width={size} height={size} viewBox="0 0 128 128">
+          <Defs>
+            <RadialGradient id="jade" cx="61%" cy="30%" rx="77%" ry="77%">
+              <Stop offset="0" stopColor={state === 'executed' ? '#ffe7a1' : '#77e9b5'} />
+              <Stop offset="0.59" stopColor="#00866c" />
+              <Stop offset="1" stopColor="#03352b" />
+            </RadialGradient>
+            <RadialGradient id="shine" cx="31%" cy="17%" rx="46%" ry="43%">
+              <Stop offset="0" stopColor="#f7ffdb" stopOpacity={0.93} />
+              <Stop offset="1" stopColor="#d6ffed" stopOpacity={0} />
+            </RadialGradient>
+            <RadialGradient id="aqua" cx="67%" cy="86%" rx="49%" ry="43%">
+              <Stop offset="0" stopColor="#10d7a1" />
+              <Stop offset="1" stopColor="#0bcf92" stopOpacity={0} />
+            </RadialGradient>
+          </Defs>
+          <Circle cx="64" cy="64" r="63" fill="url(#jade)" />
+          <Circle cx="64" cy="64" r="63" fill="url(#aqua)" />
+          <Circle cx="64" cy="64" r="63" fill="url(#shine)" stroke="#aeffdc" strokeWidth="1.4" />
+        </Svg>
+        <Animated.View style={[styles.wave, wave, { gap: size * 0.032 }]}>
+          {[12, 24, 39, 19, 32, 48, 27, 17, 10].map((h, i) => (
+            <View key={i} style={{ backgroundColor: 'white', borderRadius: 8, width: size * 0.033, height: size * h / 126 }} />
+          ))}
+        </Animated.View>
       </Animated.View>
     </View>
   );
-};
+}
 
 const styles = StyleSheet.create({
-  container: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  ring: {
-    position: 'absolute',
-    borderWidth: 0,
-  },
-  coreOrb: {
-    overflow: 'hidden',
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.9,
-    shadowRadius: 44,
-    elevation: 24,
-  },
-  gradient: {
-    flex: 1,
-    alignItems: 'flex-start',
-    justifyContent: 'flex-start',
-    padding: 20,
-  },
-  innerReflection: {
-    backgroundColor: 'rgba(255, 255, 255, 0.32)',
-  },
+  center: { justifyContent: 'center', alignItems: 'center' },
+  ring: { position: 'absolute', borderRadius: 999, backgroundColor: 'rgba(97,246,194,0.09)' },
+  glow: { shadowColor: '#46e6ae', shadowOpacity: 0.45, shadowRadius: 25, shadowOffset: { width: 0, height: 0 } },
+  wave: { position: 'absolute', flexDirection: 'row', alignItems: 'center' },
 });

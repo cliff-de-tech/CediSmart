@@ -13,7 +13,6 @@ import {
   Platform,
   KeyboardAvoidingView,
   Alert,
-  Image,
   AppState,
   Linking,
 } from 'react-native';
@@ -28,8 +27,7 @@ import {
   MicOff,
   X,
   Plus,
-  Send,
-  CheckCircle2,
+  ArrowUp,
   Camera,
   ImageIcon,
   Paperclip,
@@ -55,8 +53,8 @@ import {
   VOICE_SYNTHESIS_TIMEOUT_MS,
 } from '../../services/voiceSession';
 import { VoiceCapture } from '../../services/voiceCapture';
-import { GlassSurface } from '../glass/GlassSurface';
-import { useThemeStore } from '../../stores/themeStore';
+import { SupportHeader } from '../shared/SupportHeader';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useAuthStore } from '../../stores/authStore';
 import apiClient from '../../api/client';
 import { formatGHS } from '../../utils/currency';
@@ -117,7 +115,6 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   initialContext = 'dashboard',
   navigation,
 }) => {
-  const theme = useThemeStore((state) => state.theme);
   const user = useAuthStore((state) => state.user);
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
@@ -162,9 +159,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const [pendingText, setPendingText] = useState('');
   const shortComposer = isTypingInVoice && availableHeight > 0 && availableHeight < 300;
 
-  const light = theme !== 'dark';
-  const controlInk = light ? '#17452c' : '#e1e3e0';
-  const lightControl = light ? { backgroundColor: '#ffffff', borderColor: '#bdcdbf' } : undefined;
+  const controlInk = '#e2fff2';
 
   // Attachment Handlers for ChatGPT-style '+' Menu inside Voice Mode
   const handleLaunchCamera = async () => {
@@ -191,7 +186,6 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
           name: 'Camera Photo',
         });
         setIsTypingInVoice(true);
-        setIsCompactView(true);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
     } catch (e) {
@@ -223,7 +217,6 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
           name: res.assets[0].fileName || 'Photo',
         });
         setIsTypingInVoice(true);
-        setIsCompactView(true);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
     } catch (e) {
@@ -252,7 +245,6 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
           name: file.name,
         });
         setIsTypingInVoice(true);
-        setIsCompactView(true);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
     } catch (e) {
@@ -1115,10 +1107,10 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
 
   const enterTyping = () => {
     setVoiceError(null);
+    setListeningHint('');
     setPermissionDenied(false);
     typingRef.current = true;
     setIsTypingInVoice(true);
-    setIsCompactView(true);
     retryAudioRef.current = null;
     retryReplyRef.current = null;
     void stopMicrophone();
@@ -1133,18 +1125,43 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   };
   const retryLabel = retryReplyRef.current ? 'Retry voice' : retryAudioRef.current
     ? 'Retry audio' : permissionDenied ? 'Settings' : isTypingInVoice ? 'Retry send' : 'Retry mic';
+  const openVoiceOptions = (persona: boolean) => {
+    voiceInputRef.current?.blur();
+    typingRef.current = true;
+    void stopMicrophone();
+    if (isProcessingRef.current) void interruptResponse();
+    setShowVoiceSubmenu(persona);
+    setShowAttachMenu(true);
+  };
   const orbLabel = voiceState === 'speaking' ? 'Interrupt response' : voiceState === 'thinking'
     ? 'Cancel response' : isMuted ? 'Microphone muted' : voiceState === 'listening' ? 'Send recording' : 'Start listening';
   const statusLabel = voiceError ? 'Voice paused'
     : showAttachMenu ? 'Microphone paused'
-    : isTypingInVoice ? 'Type your message'
+    : isTypingInVoice ? 'Mic paused while you type'
     : voiceState === 'speaking' ? 'Speaking · tap the orb to interrupt'
     : dynamicStatus ? `${dynamicStatus} · tap to cancel`
     : voiceState === 'thinking' ? 'Understanding · tap the orb to cancel'
     : isMuted ? 'Microphone muted'
-    : voiceState === 'listening' ? heardSpeech ? 'Hearing you · tap the orb to send'
+    : voiceState === 'listening' ? heardSpeech ? 'Hearing you · pause to send'
       : listeningHint || 'Listening · tap the orb to send'
     : 'Getting ready…';
+
+  const height = availableHeight || 740;
+  const compactHeader = height < 420 || (isTypingInVoice && height < 450);
+  // Leave space for mic status, captions, system insets and any pending attachment.
+  const room = height - insets.top - Math.max(insets.bottom, 10) - (compactHeader ? 56 : 120)
+    - (attachedImage ? 116 : 76);
+  const orbSize = Math.max(52, Math.min(isTypingInVoice ? 126 : 164, Math.floor((room - 106) / 1.48)));
+  const last = messages[messages.length - 1];
+  const previousAnswer = last?.role === 'model' && last.id !== 'default_greeting' ? voiceText(last.content) : '';
+  const caption = pendingText || streamingAiText || (voiceState === 'thinking' || listeningHint ? '' : previousAnswer)
+    || (isTypingInVoice ? 'What would you like to ask?' : '');
+  const status = (
+    <View style={styles.statusRow}>
+      {(isTypingInVoice || isMuted) && <MicOff size={16} color="#b1e9d2" />}
+      <Text accessibilityLiveRegion="polite" style={styles.voiceStatus}>{statusLabel}</Text>
+    </View>
+  );
 
   return (
     <Modal
@@ -1163,22 +1180,26 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       <KeyboardAvoidingView
         behavior="padding"
         keyboardVerticalOffset={0}
-        style={[styles.container, { backgroundColor: theme === 'dark' ? '#080a08' : '#f5f8f5' }]}
+        style={styles.container}
       >
+        <LinearGradient colors={['#073d33', '#105845', '#032a23']} style={StyleSheet.absoluteFill} />
         <SafeAreaView edges={['left', 'right']} style={styles.safeArea}
           onLayout={event => setAvailableHeight(event.nativeEvent.layout.height)}>
-          {!shortComposer && <View style={[styles.topBar, { paddingTop: Math.max(insets.top, Platform.OS === 'ios' ? 44 : 20) + 8 }]}>
-            <View style={{ flex: 1, paddingRight: 10 }}>
-              <Text style={[styles.voiceTitle, { color: theme === 'dark' ? '#e1e3e0' : '#1c1b1f' }]}>CediSmart Voice</Text>
-              <Text accessibilityLiveRegion="polite" style={[styles.voiceStatus, { color: theme === 'dark' ? '#b2b6b1' : '#40493d' }]}>{statusLabel}</Text>
-            </View>
-            {!isTypingInVoice && <TouchableOpacity onPress={() => setIsCompactView((value) => !value)} style={styles.transcriptToggle} accessibilityRole="button" accessibilityLabel={isCompactView ? 'Hide transcript' : 'Show transcript'} accessibilityState={{ selected: isCompactView }}>
-              <MessageSquare size={21} color={theme === 'dark' ? '#4ade80' : '#0d631b'} />
-            </TouchableOpacity>}
-          </View>}
+          {!shortComposer && (
+            <SupportHeader mode="Voice" top={insets.top} onBack={handleClose} onSwitch={handleClose}
+              compact={compactHeader}
+              onOptions={() => openVoiceOptions(true)}>
+              {!isTypingInVoice && <TouchableOpacity onPress={() => setIsCompactView(value => !value)}
+                style={styles.transcriptToggle} accessibilityRole="button"
+                accessibilityLabel={isCompactView ? 'Hide transcript' : 'Show transcript'}
+                accessibilityState={{ selected: isCompactView }}>
+                <MessageSquare size={21} color={isCompactView ? '#80f5c9' : '#fff'} />
+              </TouchableOpacity>}
+            </SupportHeader>
+          )}
           {voiceError && !shortComposer && (
             <View style={styles.errorPanel}>
-              <Text style={{ color: theme === 'dark' ? '#e1e3e0' : '#1c1b1f', flex: 1, fontSize: 13, lineHeight: 20 }}>{voiceError}</Text>
+              <Text style={{ color: controlInk, flex: 1, fontSize: 13, lineHeight: 20 }}>{voiceError}</Text>
               <TouchableOpacity onPress={() => {
                 if (isTypingInVoice) { void handleSendTypedInVoice(); return; }
                 if (permissionDenied) { void Linking.openSettings().catch(() => Alert.alert('Open Settings', 'Allow microphone access for CediSmart.')); return; }
@@ -1189,33 +1210,33 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                 setIsMuted(false);
                 void startListeningLoop();
               }} style={[styles.transcriptToggle, { width: 86, minHeight: 54 }]} accessibilityRole="button" accessibilityLabel={retryLabel}>
-                <RefreshCw size={20} color={theme === 'dark' ? '#4ade80' : '#0d631b'} />
+                <RefreshCw size={20} color={'#80f5c9'} />
                 <Text style={{ color: controlInk, fontSize: 12 }}>{retryLabel}</Text>
               </TouchableOpacity>
             </View>
           )}
 
-          {/* MAIN CONTENT AREA */}
-          {!isCompactView && !isTypingInVoice ? (
-            /* Mode 1: Full-Screen Large Voice Orb Mode */
+          {(!isCompactView || isTypingInVoice) ? (
             <View style={styles.centerOrbWrapper}>
-              <TouchableOpacity
-                activeOpacity={0.9}
-                onPress={handleOrbPress}
-                accessibilityRole="button"
-                accessibilityLabel={orbLabel}
-              >
-                <VoiceOrb state={voiceState} audioLevel={audioLevel} size={availableHeight && availableHeight < 500 ? 112 : 210} interruptedTrigger={interruptedTrigger} />
-              </TouchableOpacity>
-              {!!streamingAiText && voiceState === 'speaking' && (
-                <Text numberOfLines={3} ellipsizeMode="head" style={{ color: controlInk, fontSize: 16, lineHeight: 23, textAlign: 'center', paddingHorizontal: 24, marginTop: 18 }}>
-                  {streamingAiText}
+              {!shortComposer && !(voiceError && height < 500) && (
+                <TouchableOpacity
+                  disabled={isTypingInVoice || isMuted && voiceState === 'idle' || !!voiceError}
+                  activeOpacity={0.88} onPress={handleOrbPress} accessibilityRole="button"
+                  accessibilityLabel={isTypingInVoice ? 'Microphone paused' : orbLabel}>
+                  <VoiceOrb state={isTypingInVoice ? 'idle' : voiceState} audioLevel={audioLevel}
+                    size={voiceError ? Math.min(orbSize, 68) : orbSize} interruptedTrigger={interruptedTrigger} />
+                </TouchableOpacity>
+              )}
+              {!shortComposer && status}
+              {!!caption && !shortComposer && !voiceError && (
+                <Text numberOfLines={height < 420 ? 2 : 4} ellipsizeMode={voiceState === 'speaking' ? 'head' : 'tail'}
+                  style={[styles.caption, height < 470 && { fontSize: 17, lineHeight: 22, marginTop: 6 }]}>
+                  {caption}
                 </Text>
               )}
-              {actionToast && <Text style={{ color: controlInk, fontWeight: '600', marginTop: 12 }}>{actionToast.title}</Text>}
+              {actionToast && !isTypingInVoice && <Text style={styles.toastTitle}>{actionToast.title}</Text>}
             </View>
           ) : (
-            /* Mode 2: Live Speech-Synced Transcript Screen with Mini-Orb sharing exact same conversation history */
             <View style={styles.transcriptContainer}>
               <ScrollView
                 ref={scrollViewRef}
@@ -1240,7 +1261,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
 
                   return (
                     <View key={msg.id || idx} style={styles.aiMessageWrapper}>
-                      <Text style={[styles.aiMessageText, { color: theme === 'dark' ? '#e1e3e0' : '#1c1b1f' }]}>{displayText}</Text>
+                      <Text style={[styles.aiMessageText, { color: controlInk }]}>{displayText}</Text>
                     </View>
                   );
                 })}
@@ -1252,7 +1273,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
               </ScrollView>
 
               {/* Anchored Mini Voice Orb right above bottom controls */}
-              {!isTypingInVoice && <View style={styles.miniOrbWrapper}>
+              <View style={styles.miniOrbWrapper}>
                 <TouchableOpacity
                   activeOpacity={0.88}
                   onPress={handleOrbPress}
@@ -1261,11 +1282,12 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                 >
                   <VoiceOrb state={voiceState} audioLevel={audioLevel} size={64} interruptedTrigger={interruptedTrigger} />
                 </TouchableOpacity>
-              </View>}
+                {status}
+              </View>
             </View>
           )}
 
-          {/* OpenAI-Style '+' Attachment & Voice Selection Popup Menu */}
+          {/* '+' Attachment & Voice Selection Popup Menu */}
           {showAttachMenu && (
             <>
               <TouchableWithoutFeedback
@@ -1277,12 +1299,13 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                 <View style={StyleSheet.absoluteFill} />
               </TouchableWithoutFeedback>
 
-              <View style={styles.attachMenuContainer}>
+              <View style={[styles.attachMenuContainer, { bottom: Math.max(84, insets.bottom + 68), maxHeight: Math.max(100, height - insets.top - insets.bottom - 96) }]}>
                 <BlurView
                   intensity={Platform.OS === 'ios' ? 85 : 100}
                   tint="dark"
                   style={styles.attachMenuBlur}
                 >
+                  <ScrollView keyboardShouldPersistTaps="handled" bounces={false}>
                   {!showVoiceSubmenu ? (
                     <>
                       {/* Camera Option */}
@@ -1437,12 +1460,13 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                       })}
                     </>
                   )}
+                  </ScrollView>
                 </BlurView>
               </View>
             </>
           )}
 
-          {/* ChatGPT Voice Bottom Bar */}
+          {/* Voice controls */}
           {isTypingInVoice ? (
             /* In-Voice Mode Text Input Bar (Keyboard does NOT exit voice mode) */
               <View style={[styles.inlineTypeBar, { paddingBottom: shortComposer ? 6 : Math.max(insets.bottom, 10) }]}>
@@ -1469,7 +1493,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                     style={styles.inlineCancelBtn}
                     accessibilityLabel="Cancel typing"
                   >
-                    <X size={18} color="#9CA3AF" />
+                    <X size={19} color="#153a30" />
                   </TouchableOpacity>
 
                   <TextInput
@@ -1478,7 +1502,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                     accessibilityLabel="Message in voice mode"
                     submitBehavior="submit"
                     placeholder="Ask CediSmart..."
-                    placeholderTextColor="#9CA3AF"
+                    placeholderTextColor="#59766e"
                     value={voiceInputText}
                     onChangeText={value => { setVoiceInputText(value); setVoiceError(null); }}
                     onSubmitEditing={handleSendTypedInVoice}
@@ -1487,29 +1511,24 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                   />
 
                   <TouchableOpacity
+                    accessibilityRole="button"
                     onPress={handleSendTypedInVoice}
                     disabled={!voiceInputText.trim() && !attachedImage}
                     style={[styles.inlineSendBtn, !voiceInputText.trim() && !attachedImage && { opacity: 0.5 }]}
                     accessibilityLabel="Send query"
                   >
-                    <Send size={16} color="white" />
+                    <ArrowUp size={21} color="white" />
                   </TouchableOpacity>
                 </View>
               </View>
           ) : (
-            /* Standard ChatGPT Voice Bottom Bar (Ask CediSmart pill, Mute, White X close) */
+            /* Hands-free controls */
             <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 16) }]}>
-              <View style={[styles.askPill, lightControl]}>
+              <View style={styles.askPill}>
                 <TouchableOpacity
                   accessibilityRole="button" accessibilityLabel="Attachments and voice options"
                   style={{ width: 44, height: 48, alignItems: 'center', justifyContent: 'center' }}
-                  onPress={() => {
-                    typingRef.current = true;
-                    void stopMicrophone();
-                    if (isProcessingRef.current) void interruptResponse();
-                    setShowVoiceSubmenu(false);
-                    setShowAttachMenu(prev => !prev);
-                  }}
+                  onPress={() => openVoiceOptions(false)}
                 >
                   <Plus size={20} color={controlInk} />
                 </TouchableOpacity>
@@ -1523,7 +1542,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
               <TouchableOpacity
                 onPress={handleToggleMute}
                 activeOpacity={0.8}
-                style={[styles.muteBtn, lightControl, isMuted && styles.mutedActive]}
+                style={[styles.muteBtn, isMuted && styles.mutedActive]}
                 accessibilityLabel={isMuted ? 'Unmute microphone' : 'Mute microphone'}
               >
                 {isMuted ? (
@@ -1537,10 +1556,10 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
               <TouchableOpacity
                 onPress={handleClose}
                 activeOpacity={0.85}
-                style={[styles.closeBtn, light && { backgroundColor: controlInk }]}
+                style={styles.closeBtn}
                 accessibilityLabel="Close voice mode"
               >
-                <X size={22} color={light ? '#fff' : '#000'} />
+                <X size={22} color="#073d33" />
               </TouchableOpacity>
             </View>
           )}
@@ -1551,57 +1570,15 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
 };
 
 const styles = StyleSheet.create({
-  voiceTitle: { fontSize: 17, fontWeight: '600' },
-  voiceStatus: { fontSize: 12, lineHeight: 18, marginTop: 4 },
+  voiceStatus: { flexShrink: 1, color: '#b1e9d2', fontSize: 13, lineHeight: 19, fontWeight: '500', textAlign: 'center' },
+  statusRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 16 },
+  caption: { color: '#fff', fontSize: 21, fontWeight: '500', letterSpacing: -0.5, lineHeight: 29, textAlign: 'center',
+    maxWidth: 550, paddingHorizontal: 24, marginTop: 15, flexShrink: 1 },
   transcriptToggle: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   errorPanel: { marginHorizontal: 20, padding: 12, borderRadius: 16, backgroundColor: 'rgba(16,185,129,0.12)', flexDirection: 'row', alignItems: 'center', gap: 8 },
-  container: {
-    flex: 1,
-    backgroundColor: '#000000',
-  },
-  safeArea: {
-    flex: 1,
-    justifyContent: 'space-between',
-  },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-  },
-  personaPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 18,
-    borderWidth: 1,
-  },
-  personaPillText: {
-    fontSize: 12,
-    fontFamily: 'Inter_600SemiBold',
-  },
-  topIndicator: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  topDash: {
-    width: 14,
-    height: 2.5,
-    backgroundColor: 'rgba(255, 255, 255, 0.6)',
-    borderRadius: 2,
-    marginRight: 6,
-  },
-  topDot: {
-    width: 7,
-    height: 7,
-    backgroundColor: '#10B981',
-    borderRadius: 3.5,
-  },
-  centerOrbWrapper: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  container: { flex: 1, backgroundColor: '#032a23' },
+  safeArea: { flex: 1 },
+  centerOrbWrapper: { flex: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   transcriptContainer: {
     flex: 1,
     minHeight: 0,
@@ -1650,42 +1627,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 12,
   },
-  toastContainer: {
-    alignItems: 'center',
-    paddingHorizontal: 24,
-    marginBottom: 12,
-  },
-  toastCard: {
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    borderColor: 'rgba(16, 185, 129, 0.35)',
-  },
-  toastContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  toastIcon: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: 'rgba(16, 185, 129, 0.2)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 10,
-  },
   toastTitle: {
     fontFamily: 'Inter_700Bold',
     fontSize: 12,
     color: '#FFFFFF',
   },
-  toastDesc: {
-    fontSize: 10,
-    color: '#9CA3AF',
-  },
   attachMenuContainer: {
     position: 'absolute',
-    bottom: 84,
-    left: 20,
+    left: 16,
     zIndex: 999,
     width: 232,
     borderRadius: 26,
@@ -1700,7 +1649,8 @@ const styles = StyleSheet.create({
   },
   attachMenuBlur: {
     padding: 8,
-    backgroundColor: 'rgba(30, 30, 30, 0.76)',
+    flexShrink: 1,
+    backgroundColor: 'rgba(4, 49, 41, 0.96)',
   },
   attachMenuItem: {
     flexDirection: 'row',
@@ -1731,7 +1681,7 @@ const styles = StyleSheet.create({
   attachPreviewChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#1E1E1E',
+    backgroundColor: '#073d33',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.15)',
     borderRadius: 16,
@@ -1749,7 +1699,7 @@ const styles = StyleSheet.create({
   bottomBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 20,
+    paddingHorizontal: 14,
     paddingTop: 8,
   },
   askPill: {
@@ -1802,17 +1752,17 @@ const styles = StyleSheet.create({
   inlineTypeCapsule: {
     flexDirection: 'row',
     alignItems: 'center',
-    height: 52,
-    paddingHorizontal: 12,
-    borderRadius: 26,
-    backgroundColor: '#1E1E1E',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.15)',
+    height: 56,
+    paddingHorizontal: 5,
+    borderRadius: 28,
+    backgroundColor: '#fff',
+    borderWidth: 2,
+    borderColor: '#43ce99',
   },
   inlineCancelBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 6,
@@ -1820,16 +1770,16 @@ const styles = StyleSheet.create({
   inlineTextInput: {
     flex: 1,
     height: '100%',
-    color: '#FFFFFF',
+    color: '#153a30',
     fontSize: 15,
     fontFamily: 'Inter_400Regular',
     paddingHorizontal: 4,
   },
   inlineSendBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#0d631b',
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: '#07634f',
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: 6,

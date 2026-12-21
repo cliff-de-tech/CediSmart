@@ -34,6 +34,8 @@ import {
   X,
   ArrowUp,
   ArrowDown,
+  ChevronDown,
+  ChevronUp,
   PanelLeft,
   Edit3,
   Copy,
@@ -56,6 +58,10 @@ import {
   Search,
   Trash2,
   AudioLines,
+  Mic,
+  Volume2,
+  Square,
+  CheckCheck,
   Landmark,
   ImageIcon,
   Paperclip,
@@ -68,7 +74,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import uuid from 'react-native-uuid';
 import { GlassSurface } from '../glass/GlassSurface';
 import { VoiceSupportModal, VoicePersona, VOICE_PERSONAS } from '../voice/VoiceSupportModal';
-import { resolveProposal, restoreSessions, supportHistory, voiceText } from '../../services/supportUi';
+import { SupportHeader } from './SupportHeader';
+import { proposalWallet, resolveProposal, restoreSessions, supportHistory, voiceText } from '../../services/supportUi';
 import { VOICE_SYNTHESIS_TIMEOUT_MS } from '../../services/voiceSession';
 import { voiceService } from '../../services/voiceService';
 import { formatGHS } from '../../utils/currency';
@@ -381,7 +388,7 @@ const parseInlineStyles = (text: string) => {
   });
 };
 
-const parseMarkdown = (text: string, isDark: boolean) => {
+const parseMarkdown = (text: string, color: string) => {
   const lines = text.split('\n');
   return lines.map((line, lineIndex) => {
     if (line.trim() === '') {
@@ -397,8 +404,7 @@ const parseMarkdown = (text: string, isDark: boolean) => {
         <Text
           key={lineIndex}
           selectable={true}
-          style={{ fontSize, lineHeight: fontSize + 8, fontWeight: '600', marginTop: 12, marginBottom: 6 }}
-          className={isDark ? 'text-dark-on-surface' : 'text-on-surface'}
+          style={{ color, fontSize, lineHeight: fontSize + 8, fontWeight: '600', marginTop: 12, marginBottom: 6 }}
         >
           {parseInlineStyles(content)}
         </Text>
@@ -411,8 +417,8 @@ const parseMarkdown = (text: string, isDark: boolean) => {
       const content = listMatch[3];
       return (
         <View key={lineIndex} className="flex-row items-start mb-1" style={{ marginLeft: indent + 6 }}>
-          <Text selectable={true} style={chatStyles.messageText} className={`mr-2 ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}>•</Text>
-          <Text selectable={true} style={chatStyles.messageText} className={`flex-1 font-body ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}>
+          <Text selectable={true} style={[chatStyles.messageText, { color }]} className="mr-2">•</Text>
+          <Text selectable={true} style={[chatStyles.messageText, { color }]} className="flex-1 font-body">
             {parseInlineStyles(content)}
           </Text>
         </View>
@@ -426,8 +432,8 @@ const parseMarkdown = (text: string, isDark: boolean) => {
       const content = numListMatch[3];
       return (
         <View key={lineIndex} className="flex-row items-start mb-1" style={{ marginLeft: indent + 6 }}>
-          <Text selectable={true} style={chatStyles.messageText} className={`mr-2 font-bold ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}>{index}.</Text>
-          <Text selectable={true} style={chatStyles.messageText} className={`flex-1 font-body ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}>
+          <Text selectable={true} style={[chatStyles.messageText, { color }]} className="mr-2 font-bold">{index}.</Text>
+          <Text selectable={true} style={[chatStyles.messageText, { color }]} className="flex-1 font-body">
             {parseInlineStyles(content)}
           </Text>
         </View>
@@ -438,14 +444,20 @@ const parseMarkdown = (text: string, isDark: boolean) => {
       <Text
         key={lineIndex}
         selectable={true}
-        style={chatStyles.messageText}
-        className={`font-body ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}
+        style={[chatStyles.messageText, { color }]}
+        className="font-body"
       >
         {parseInlineStyles(line)}
       </Text>
     );
   });
 };
+
+// Older saved messages store their creation time in the local message ID.
+function messageTime(message: Message) {
+  const stamp = /^(?:user|msg|ai)[_-](\d{13})$/.exec(message.id);
+  return stamp ? new Date(Number(stamp[1])) : null;
+}
 
 function prepareMessage(message: Message): Message {
   if (message.role !== 'model' || message.transactionIds) return message;
@@ -472,13 +484,13 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const theme = useThemeStore((state) => state.theme);
   const isDark = theme === 'dark';
   const colors = {
-    background: isDark ? '#080a08' : '#f5f8f5',
-    surface: isDark ? '#181e19' : '#ffffff',
-    text: isDark ? '#e1e3e0' : '#1c1b1f',
-    muted: isDark ? '#b2b6b1' : '#40493d',
-    border: isDark ? '#303a32' : '#dce5d9',
-    accent: isDark ? '#4ade80' : '#0d631b',
-    userBubble: isDark ? '#193823' : '#e3efdf',
+    background: isDark ? '#071d19' : '#f6f9f7',
+    surface: isDark ? '#12352d' : '#ffffff',
+    text: isDark ? '#effbf4' : '#10352c',
+    muted: isDark ? '#b6cec7' : '#526d64',
+    border: isDark ? '#305448' : '#dce6df',
+    accent: isDark ? '#78e9bc' : '#07634f',
+    userBubble: isDark ? '#20493e' : '#e8f3ee',
   };
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
@@ -502,6 +514,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
 
   const mounted = useRef(true);
   const request = useRef<AbortController | null>(null);
+  const [playingId, setPlayingId] = useState<string | null>(null);
   const speech = useRef<AbortController | null>(null);
   const voiceOpen = useRef(false);
   const readAloud = useRef(false);
@@ -509,6 +522,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     if (!speech.current) return;
     speech.current.abort();
     speech.current = null;
+    if (mounted.current) setPlayingId(null);
     void voiceService.stop();
   }, []);
   useEffect(() => {
@@ -534,6 +548,16 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const [isRunningDoctor, setIsRunningDoctor] = useState(false);
   const [showOfflineGuides, setShowOfflineGuides] = useState(false);
   const [showVoiceModal, setShowVoiceModal] = useState(false);
+  const [showAllPrompts, setShowAllPrompts] = useState(false);
+  const [compactHeader, setCompactHeader] = useState(false);
+  const openVoice = () => {
+    if (request.current || voiceOpen.current || !isHistoryLoaded) return;
+    Keyboard.dismiss();
+    stopSpeech();
+    voiceOpen.current = true;
+    setCompactHeader(false);
+    setShowVoiceModal(true);
+  };
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
@@ -656,6 +680,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   // Refresh on opening or switching chats, never on typing or other UI updates.
   useEffect(() => {
     if (!visible || !activeSessionId) return;
+    setShowAllPrompts(false);
     setWelcomeMoment((previous) => ({
       hour: new Date().getHours(),
       variation: previous.variation + 1 + Math.floor(Math.random() * 3),
@@ -671,6 +696,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const welcomeGreeting = firstName ? `${timeGreeting}, ${firstName}` : timeGreeting;
   const welcomeQuestions = WELCOME_QUESTIONS[supportType === 'auth' ? 'auth' : screenContext];
   const welcomeQuestion = welcomeQuestions[welcomeMoment.variation % welcomeQuestions.length];
+  const quickPrompts = getScreenQuickPrompts(screenContext, supportType);
 
   const historySessions = useMemo(() => {
     const query = historySearch.trim().toLowerCase();
@@ -1264,23 +1290,31 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     }
   };
 
-  // Speak text aloud using Gemini Neural TTS when auto-speak is active
-  const speakText = async (textToSpeak: string) => {
-    if (!mounted.current || !readAloud.current || voiceOpen.current || !textToSpeak.trim() || AppState.currentState !== 'active') return;
+  // Explicit playback is independent of the automatic voice reply preference.
+  const speakText = async (textToSpeak: string, id?: string, manual = false) => {
+    if (!mounted.current || (!manual && !readAloud.current) || voiceOpen.current ||
+        !textToSpeak.trim() || AppState.currentState !== 'active') return;
     stopSpeech();
     const controller = new AbortController();
     speech.current = controller;
+    setPlayingId(id || null);
+    const finish = (failed: boolean) => {
+      if (speech.current !== controller || !mounted.current) return;
+      speech.current = null;
+      setPlayingId(null);
+      if (failed && manual) Alert.alert('Audio unavailable', 'Please try again in a moment.');
+    };
     try {
       const res = await apiClient.post('/support/voice/synthesize', {
         text: textToSpeak.slice(0, 1000),
         voice_name: 'Kore',
         voice_persona: voicePersona,
       }, { timeout: VOICE_SYNTHESIS_TIMEOUT_MS, signal: controller.signal });
-      if (!controller.signal.aborted && res.data?.audio_base64) {
-        await voiceService.speakNeural(res.data.audio_base64);
-      }
-    } catch (err) {
-      if (!controller.signal.aborted) console.warn('[AI Support] Speech synthesis unavailable');
+      if (controller.signal.aborted) return;
+      if (!res.data?.audio_base64) return finish(true);
+      await voiceService.speakNeural(res.data.audio_base64, undefined, () => finish(false), () => finish(true));
+    } catch {
+      finish(true);
     }
   };
 
@@ -1515,6 +1549,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
         ]);
       }
 
+      const replyId = `msg_${Date.now()}`;
       setMessages((prev) => {
         const updated = prev.map((m) =>
           m.id === targetMessageId
@@ -1524,7 +1559,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
         return [
           ...updated,
           prepareMessage({
-            id: `msg_${Date.now()}`,
+            id: replyId,
             role: 'model',
             content: cleanText,
             actions: actions.length > 0 ? actions : undefined,
@@ -1539,7 +1574,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
       if (autoSpeak && cleanText) {
         const spoken = voiceText(cleanText);
         if (spoken) {
-          speakText(spoken).catch(() => {});
+          speakText(spoken, replyId).catch(() => {});
         }
       }
     },
@@ -1674,12 +1709,16 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     const showSub = Keyboard.addListener(
       Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
       () => {
+        if (voiceOpen.current) return;
+        setCompactHeader(true);
         setTimeout(() => {
           scrollViewRef.current?.scrollToEnd({ animated: true });
         }, 120);
       }
     );
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => setCompactHeader(false));
     return () => {
+      hideSub.remove();
       showSub.remove();
     };
   }, []);
@@ -1734,54 +1773,18 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     >
       <View style={[chatStyles.screen, { backgroundColor: colors.background }]}>
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top : 0}
+          behavior="padding"
+          keyboardVerticalOffset={0}
           style={chatStyles.screen}
         >
-          <View style={{ paddingTop: insets.top, backgroundColor: colors.background }}>
-            <View style={chatStyles.header}>
-              <TouchableOpacity
-                onPress={openHistory}
-                disabled={!isHistoryLoaded || chatMutation.isPending}
-                style={chatStyles.iconButton}
-                accessibilityRole="button"
-                accessibilityLabel="Open chat history"
-                accessibilityState={{ disabled: !isHistoryLoaded || chatMutation.isPending }}
-              >
-                <PanelLeft size={22} color={colors.text} strokeWidth={1.7} />
-              </TouchableOpacity>
-              <View style={chatStyles.headerIdentity}>
-                <Text style={[chatStyles.headerTitle, { color: colors.text }]} numberOfLines={1}>CediSmart AI</Text>
-                <TouchableOpacity
-                  onPress={() => {
-                    const next: VoicePersona = voicePersona === 'akosua' ? 'kwame' : voicePersona === 'kwame' ? 'esi' : 'akosua';
-                    void handleSelectPersona(next);
-                  }}
-                  activeOpacity={0.7}
-                  style={[chatStyles.headerPersonaBadge, { backgroundColor: isDark ? 'rgba(74, 222, 128, 0.15)' : 'rgba(13, 99, 27, 0.1)' }]}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Current persona: ${VOICE_PERSONAS[voicePersona]?.name}, ${VOICE_PERSONAS[voicePersona]?.label}. Tap to change persona.`}
-                >
-                  <Text style={[chatStyles.headerPersonaText, { color: colors.accent }]}>
-                    🎭 {VOICE_PERSONAS[voicePersona]?.name || 'Akosua'} · {VOICE_PERSONAS[voicePersona]?.desc || 'Advisor'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-              <TouchableOpacity
-                onPress={handleNewChat}
-                disabled={!isHistoryLoaded || chatMutation.isPending}
-                style={chatStyles.iconButton}
-                accessibilityRole="button"
-                accessibilityLabel="Start a new chat"
-                accessibilityState={{ disabled: !isHistoryLoaded || chatMutation.isPending }}
-              >
-                <Edit3 size={21} color={colors.text} strokeWidth={1.7} />
-              </TouchableOpacity>
-              <TouchableOpacity onPress={onClose} style={chatStyles.iconButton} accessibilityRole="button" accessibilityLabel="Close AI chat">
-                <X size={22} color={colors.text} strokeWidth={1.7} />
-              </TouchableOpacity>
-            </View>
-          </View>
+          <SupportHeader mode="Chat" top={insets.top} onBack={onClose} onSwitch={openVoice}
+            disableSwitch={!isHistoryLoaded || chatMutation.isPending} compact={compactHeader}
+            onOptions={() => { Keyboard.dismiss(); setShowAttachMenu(true); }}>
+            <TouchableOpacity onPress={openHistory} disabled={!isHistoryLoaded || chatMutation.isPending}
+              style={chatStyles.iconButton} accessibilityRole="button" accessibilityLabel="Open chat history">
+              <PanelLeft size={21} color="#fff" strokeWidth={1.7} />
+            </TouchableOpacity>
+          </SupportHeader>
 
           <View style={chatStyles.screen} {...historySwipe.panHandlers}>
             <ScrollView
@@ -1823,13 +1826,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                   <Text style={[chatStyles.welcomeSubtitle, { color: colors.muted }]}>
                     {supportType === 'auth' ? 'Get help with your account, verification or sign-in.' : 'Make sense of spending, manage MoMo, or ask a question.'}
                   </Text>
-                  <ScrollView
-                    style={chatStyles.capsuleContainer}
-                    contentContainerStyle={chatStyles.capsuleList}
-                    showsVerticalScrollIndicator={false}
-                    nestedScrollEnabled={true}
-                  >
-                    {getScreenQuickPrompts(screenContext, supportType).map((promptText) => {
+                  <View style={chatStyles.capsuleContainer}>
+                    {(showAllPrompts ? quickPrompts : quickPrompts.slice(0, 3)).map((promptText) => {
                       const Icon = promptText.includes('budget') ? PieChart
                         : promptText.includes('balance') || promptText.includes('spend today') ? Landmark
                         : promptText.includes('expense') || promptText.includes('spent') || promptText.includes('overspending') ? ArrowUpRight
@@ -1845,30 +1843,46 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                           accessibilityRole="button"
                         >
                           <Icon size={16} color={colors.accent} strokeWidth={1.8} />
-                          <Text numberOfLines={1} style={[chatStyles.capsuleText, { color: colors.text }]}>{promptText}</Text>
+                          <Text style={[chatStyles.capsuleText, { color: colors.text }]}>{promptText}</Text>
                         </TouchableOpacity>
                       );
                     })}
-                  </ScrollView>
+                    {quickPrompts.length > 3 && (
+                      <TouchableOpacity style={chatStyles.morePrompts} onPress={() => setShowAllPrompts(open => !open)}
+                        accessibilityRole="button" accessibilityState={{ expanded: showAllPrompts }}>
+                        <Text style={{ color: colors.accent, fontSize: 14, fontWeight: '600' }}>
+                          {showAllPrompts ? 'Show fewer' : 'More suggestions'}
+                        </Text>
+                        {showAllPrompts ? <ChevronUp size={17} color={colors.accent} /> : <ChevronDown size={17} color={colors.accent} />}
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
-              ) : messages.filter((msg) => msg.id !== 'default_greeting').map((msg, index) => {
+              ) : messages.filter((msg) => msg.id !== 'default_greeting').map((msg, index, thread) => {
                 const isUser = msg.role === 'user';
+                const stamp = messageTime(msg);
+                const previous = index > 0 ? messageTime(thread[index - 1]) : null;
                 return (
                   <View key={msg.id || index} style={chatStyles.messageGroup}>
+                    {stamp && stamp.toDateString() !== previous?.toDateString() && (
+                      <Text style={[chatStyles.day, { color: colors.muted }]}>
+                        {stamp.toDateString() === new Date().toDateString() ? 'Today' : stamp.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
+                      </Text>
+                    )}
                     {isUser ? (
                       <View style={chatStyles.userMessage}>
                         <TouchableOpacity
                           onLongPress={() => handleMessagePress(msg)}
                           delayLongPress={300}
                           activeOpacity={0.85}
-                          style={[chatStyles.userBubble, { backgroundColor: colors.userBubble }]}
+                          style={chatStyles.userBubble}
                           accessibilityHint="Long press to copy or edit your message"
                         >
-                          {msg.imageUri && !msg.image_mime_type?.startsWith('image/') && <Text style={{ color: colors.muted }}>{msg.attachmentName || 'Attached file'}</Text>}
+                          {msg.imageUri && !msg.image_mime_type?.startsWith('image/') && <Text style={{ color: '#caefde' }}>{msg.attachmentName || 'Attached file'}</Text>}
                           {msg.imageUri && msg.image_mime_type?.startsWith('image/') && (
                             <Image source={{ uri: msg.imageUri }} style={chatStyles.messageImage} resizeMode="cover" accessibilityLabel="Attached image" />
                           )}
-                          <Text selectable style={[chatStyles.messageText, { color: colors.text }]}>{msg.content}</Text>
+                          <Text selectable style={[chatStyles.messageText, { color: '#fff' }]}>{msg.content}</Text>
                         </TouchableOpacity>
                         {msg.status === 'failed' && (
                           <TouchableOpacity disabled={chatMutation.isPending} onPress={() => handleRetryMessage(msg)} style={chatStyles.retryButton} accessibilityRole="button">
@@ -1878,6 +1892,12 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                             </Text>
                           </TouchableOpacity>
                         )}
+                        {stamp && msg.status === 'sent' && (
+                          <View style={chatStyles.sentRow}>
+                            <Text style={{ fontSize: 11, color: colors.muted }}>{stamp.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true })}</Text>
+                            <View accessible accessibilityLabel="Sent"><CheckCheck size={15} color={colors.accent} /></View>
+                          </View>
+                        )}
                         {msg.status === 'sending' && <Text style={[chatStyles.deliveryStatus, { color: colors.muted }]}>Sending…</Text>}
                       </View>
                     ) : (
@@ -1886,8 +1906,30 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                           const { cleanText, proposedTxs, autonomousTxs, proposedBudgets } = parseAssistantInteractivePayloads(msg.content);
                           return (
                             <View>
+                              <View style={chatStyles.assistantRow}>
+                                <Image source={require('../../../assets/cedismart_ai_logo.png')} style={chatStyles.assistantLogo} />
+                                <Text style={{ flex: 1, color: colors.text, fontSize: 14, fontWeight: '600' }}>CediSmart</Text>
+                                {!!cleanText && (
+                                  <TouchableOpacity style={chatStyles.iconButton} accessibilityRole="button"
+                                    accessibilityLabel={copiedMessageId === msg.id ? 'Response copied' : 'Copy response'}
+                                    onPress={() => {
+                                      Clipboard.setString(cleanText);
+                                      setCopiedMessageId(msg.id);
+                                      Haptics.selectionAsync().catch(() => {});
+                                    }}>
+                                    {copiedMessageId === msg.id ? <Check size={18} color={colors.accent} /> : <Copy size={17} color={colors.muted} />}
+                                  </TouchableOpacity>
+                                )}
+                                {!!voiceText(cleanText) && (
+                                  <TouchableOpacity style={chatStyles.iconButton} accessibilityRole="button"
+                                    accessibilityLabel={playingId === msg.id ? 'Stop reading' : 'Read response aloud'}
+                                    onPress={() => playingId === msg.id ? stopSpeech() : void speakText(voiceText(cleanText), msg.id, true)}>
+                                    {playingId === msg.id ? <Square color={colors.accent} size={17} fill={colors.accent} /> : <Volume2 color={colors.text} size={19} />}
+                                  </TouchableOpacity>
+                                )}
+                              </View>
                               <TouchableOpacity onLongPress={() => handleMessagePress(msg)} delayLongPress={300} activeOpacity={0.9}>
-                                {parseMarkdown(cleanText, isDark)}
+                                {parseMarkdown(cleanText, colors.text)}
                               </TouchableOpacity>
 
                               {/* 1. Proposed Advisor Transaction Confirmation Cards */}
@@ -1906,7 +1948,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                       disabled={proposedTxs.some(
                                         (_, idx) => cardActionStates[`${msg.id}_tx_${idx}`] === 'saving'
                                       )}
-                                      style={[chatStyles.confirmAllBtn, { backgroundColor: colors.accent }]}
+                                      style={[chatStyles.confirmAllBtn, { backgroundColor: '#07634f' }]}
                                     >
                                       {proposedTxs.some(
                                         (_, idx) => cardActionStates[`${msg.id}_tx_${idx}`] === 'saving'
@@ -1927,59 +1969,31 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                 const state =
                                   cardActionStates[cardKey] ||
                                   (cardActionStates[msg.id] === 'saved' ? 'saved' : 'idle');
+                                const wallet = proposalWallet(ptx.wallet_name, accounts || []);
+                                const kind = ptx.transaction_type === 'income' ? 'Income' : 'Expense';
+                                const today = new Date().toISOString().slice(0, 10);
+                                const date = ptx.transaction_date || today;
+                                const details = [
+                                  ['Description', ptx.description || ptx.category_name],
+                                  ['Category', ptx.category_name],
+                                  ['Wallet', wallet?.name || ptx.wallet_name || 'Choose in Edit'],
+                                  ['Date', date === today ? 'Today' : date],
+                                ];
                                 return (
-                                  <View
-                                    key={cardKey}
-                                    style={[
-                                      chatStyles.interactiveCard,
-                                      {
-                                        backgroundColor: colors.surface,
-                                        borderColor: isDark
-                                          ? 'rgba(74, 222, 128, 0.35)'
-                                          : 'rgba(13, 99, 27, 0.25)',
-                                      },
-                                    ]}
-                                  >
-                                    <View style={chatStyles.cardBadgeRow}>
-                                      <View
-                                        style={[
-                                          chatStyles.cardBadgePill,
-                                          {
-                                            backgroundColor: isDark
-                                              ? 'rgba(74, 222, 128, 0.18)'
-                                              : 'rgba(13, 99, 27, 0.12)',
-                                          },
-                                        ]}
-                                      >
-                                        <Zap size={13} color={colors.accent} />
-                                        <Text style={[chatStyles.cardBadgeText, { color: colors.accent }]}>
-                                          {ptx.transaction_type === 'income' ? 'Proposed Income' : 'Proposed Expense'}
-                                          {proposedTxs.length > 1 ? ` (${idx + 1}/${proposedTxs.length})` : ''}
-                                        </Text>
-                                      </View>
-                                    </View>
-
-                                    <Text style={[chatStyles.cardAmount, { color: colors.accent }]}>
-                                      {formatGHS(ptx.amount)}
+                                  <View key={cardKey} style={[chatStyles.interactiveCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                                    <Text style={[chatStyles.cardBadgeText, { color: colors.accent, letterSpacing: 1.3 }]}>
+                                      {kind.toUpperCase()}{proposedTxs.length > 1 ? `  ${idx + 1}/${proposedTxs.length}` : ''}
                                     </Text>
-
-                                    <View style={chatStyles.cardDetails}>
-                                      <Text style={[chatStyles.cardDetailText, { color: colors.text }]}>
-                                        <Text style={{ color: colors.muted }}>Category: </Text>
-                                        {ptx.category_name}
-                                      </Text>
-                                      {ptx.wallet_name && (
-                                        <Text style={[chatStyles.cardDetailText, { color: colors.text }]}>
-                                          <Text style={{ color: colors.muted }}>Wallet: </Text>
-                                          {ptx.wallet_name}
-                                        </Text>
-                                      )}
-                                      {ptx.description && (
-                                        <Text style={[chatStyles.cardDetailText, { color: colors.text }]}>
-                                          <Text style={{ color: colors.muted }}>Note: </Text>
-                                          {ptx.description}
-                                        </Text>
-                                      )}
+                                    <Text adjustsFontSizeToFit numberOfLines={1} style={[chatStyles.cardAmount, { color: colors.text }]}>
+                                      <Text style={{ fontSize: 19 }}>GH₵ </Text>{formatGHS(ptx.amount).replace(/^₵\s*/, '')}
+                                    </Text>
+                                    <View style={chatStyles.details}>
+                                      {details.map(([label, value]) => (
+                                        <View style={chatStyles.detailRow} key={label}>
+                                          <Text style={{ fontSize: 14, color: colors.muted }}>{label}</Text>
+                                          <Text style={[chatStyles.detailValue, { color: colors.text }]}>{value}</Text>
+                                        </View>
+                                      ))}
                                     </View>
 
                                     {state === 'saved' ? (
@@ -2000,27 +2014,21 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                       </View>
                                     ) : (
                                       <View style={chatStyles.cardButtonRow}>
-                                        <TouchableOpacity
-                                          onPress={() => confirmCards(msg, proposedTxs, idx)}
-                                          disabled={state === 'saving'}
-                                          style={[chatStyles.cardPrimaryBtn, { backgroundColor: colors.accent }]}
-                                        >
-                                          {state === 'saving' ? (
-                                            <ActivityIndicator size="small" color="white" />
-                                          ) : (
-                                            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                                              <Check size={16} color="white" style={{ marginRight: 6 }} />
-                                              <Text style={chatStyles.cardPrimaryBtnText}>Confirm & Save</Text>
-                                            </View>
-                                          )}
-                                        </TouchableOpacity>
-                                        <TouchableOpacity
+                                        <TouchableOpacity accessibilityRole="button"
                                           onPress={() => handleEditInForm(ptx, msg.transactionIds?.[idx])}
                                           disabled={state === 'saving'}
-                                          style={[chatStyles.cardSecondaryBtn, { borderColor: colors.border }]}
-                                        >
-                                          <Edit3 size={15} color={colors.muted} />
-                                          <Text style={[chatStyles.cardSecondaryBtnText, { color: colors.muted }]}>Edit</Text>
+                                          style={[chatStyles.cardSecondaryBtn, { backgroundColor: colors.userBubble, borderWidth: 0, borderRadius: 24 }]}>
+                                          <Edit3 size={15} color={colors.accent} />
+                                          <Text style={[chatStyles.cardSecondaryBtnText, { color: colors.accent }]}>Edit</Text>
+                                        </TouchableOpacity>
+                                        <TouchableOpacity accessibilityRole="button"
+                                          onPress={() => confirmCards(msg, proposedTxs, idx)}
+                                          disabled={state === 'saving'}
+                                          style={[chatStyles.cardPrimaryBtn, chatStyles.saveButton]}>
+                                          {state === 'saving' ? <ActivityIndicator size="small" color="white" /> : <>
+                                            <Check size={17} color="white" />
+                                            <Text style={[chatStyles.cardPrimaryBtnText, { flexShrink: 1 }]}>Save {kind.toLowerCase()}</Text>
+                                          </>}
                                         </TouchableOpacity>
                                       </View>
                                     )}
@@ -2227,19 +2235,6 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                             })}
                           </View>
                         )}
-                        <TouchableOpacity
-                          onPress={() => {
-                            Clipboard.setString(msg.content);
-                            setCopiedMessageId(msg.id);
-                            Haptics.selectionAsync().catch(() => {});
-                          }}
-                          style={chatStyles.copyButton}
-                          accessibilityRole="button"
-                          accessibilityLabel={copiedMessageId === msg.id ? 'Response copied' : 'Copy response'}
-                        >
-                          {copiedMessageId === msg.id ? <Check size={16} color={colors.accent} /> : <Copy size={16} color={colors.muted} strokeWidth={1.6} />}
-                          {copiedMessageId === msg.id && <Text style={{ color: colors.muted, fontSize: 12 }}>Copied</Text>}
-                        </TouchableOpacity>
                       </View>
                     )}
                   </View>
@@ -2443,7 +2438,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                 )}
               </View>
             )}
-            <View style={[chatStyles.composer, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <View style={chatStyles.composer}>
               {attachedImage && (
                 <View style={chatStyles.attachmentPreview}>
                   {attachedImage.mimeType.startsWith('image/')
@@ -2458,35 +2453,37 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                   </TouchableOpacity>
                 </View>
               )}
-              <TextInput
-                ref={textInputRef}
-                style={[chatStyles.input, { color: colors.text }]}
-                placeholder={attachedImage ? 'Ask about this attachment…' : 'Message CediSmart…'}
-                placeholderTextColor={colors.muted}
-                value={input}
-                onChangeText={setInput}
-                multiline
-                textAlignVertical="top"
-                editable={isHistoryLoaded && !chatMutation.isPending}
-                accessibilityLabel="Message CediSmart AI"
-              />
               <View style={chatStyles.composerToolbar}>
+                <View style={[chatStyles.textField, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <TouchableOpacity
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setShowAttachMenu(true);
+                    }}
+                    disabled={!isHistoryLoaded || chatMutation.isPending}
+                    style={chatStyles.iconButton}
+                    accessibilityRole="button"
+                    accessibilityLabel="Attachments and chat tools"
+                    accessibilityState={{ disabled: !isHistoryLoaded || chatMutation.isPending }}
+                  >
+                    <Plus size={23} color={colors.text} strokeWidth={1.7} />
+                  </TouchableOpacity>
+                  <TextInput
+                    ref={textInputRef}
+                    style={[chatStyles.input, { color: colors.text }]}
+                    placeholder={attachedImage ? 'Ask about this attachment…' : 'Ask CediSmart…'}
+                    placeholderTextColor={colors.muted}
+                    value={input}
+                    onChangeText={setInput}
+                    multiline
+                    numberOfLines={Platform.OS === 'web' ? 1 : undefined}
+                    textAlignVertical="center"
+                    editable={isHistoryLoaded && !chatMutation.isPending}
+                    accessibilityLabel="Message CediSmart AI"
+                  />
+                </View>
                 <TouchableOpacity
-                  onPress={() => {
-                    Haptics.selectionAsync().catch(() => {});
-                    setShowAttachMenu(true);
-                  }}
-                  disabled={!isHistoryLoaded || chatMutation.isPending}
-                  style={chatStyles.iconButton}
-                  accessibilityRole="button"
-                  accessibilityLabel="Attachments and chat tools"
-                  accessibilityState={{ disabled: !isHistoryLoaded || chatMutation.isPending }}
-                >
-                  <Plus size={23} color={colors.text} strokeWidth={1.7} />
-                </TouchableOpacity>
-                <View style={{ flex: 1 }} />
-                <TouchableOpacity
-                  onPress={input.trim() || attachedImage ? handleSend : () => { stopSpeech(); voiceOpen.current = true; setShowVoiceModal(true); }}
+                  onPress={input.trim() || attachedImage ? handleSend : openVoice}
                   disabled={!isHistoryLoaded || chatMutation.isPending}
                   style={[chatStyles.sendButton, { opacity: chatMutation.isPending ? 0.55 : 1 }]}
                   accessibilityRole="button"
@@ -2495,7 +2492,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                 >
                   {chatMutation.isPending ? <ActivityIndicator size="small" color="white" />
                     : input.trim() || attachedImage ? <ArrowUp size={22} color="white" />
-                    : <AudioLines size={22} color="white" />}
+                    : <Mic size={23} color="white" />}
                 </TouchableOpacity>
               </View>
             </View>
@@ -2543,7 +2540,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                         onPress={() => handleSetLanguage(key as any)}
                         style={[
                           chatStyles.segmentedPillItem,
-                          isSelected && { backgroundColor: colors.accent, elevation: 1 },
+                          isSelected && { backgroundColor: '#07634f', elevation: 1 },
                         ]}
                       >
                         <Text style={[
@@ -2569,7 +2566,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                         onPress={() => void handleSelectPersona(pKey)}
                         style={[
                           chatStyles.segmentedPillItem,
-                          isSelected && { backgroundColor: colors.accent, elevation: 1 },
+                          isSelected && { backgroundColor: '#07634f', elevation: 1 },
                         ]}
                       >
                         <Text style={[
@@ -2847,7 +2844,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
           </View>
         </Modal>
 
-        {/* Full-Screen ChatGPT Live Voice Mode sharing the exact same conversation thread */}
+        {/* Voice shares the current chat and its history. */}
         <VoiceSupportModal
           visible={showVoiceModal}
           voicePersona={voicePersona}
@@ -2882,53 +2879,45 @@ const SupportConversation: React.FC<SupportModalProps> = ({
 
 const chatStyles = StyleSheet.create({
   screen: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, minHeight: 64, paddingVertical: 6 },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  headerIdentity: { flex: 1, paddingLeft: 6, paddingRight: 4 },
   headerTitle: { fontSize: 18, fontWeight: '600', letterSpacing: -0.4 },
-  headerSubtitle: { fontSize: 11, marginTop: 3 },
-  headerPersonaBadge: {
-    alignSelf: 'flex-start',
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 8,
-    marginTop: 3,
-  },
-  headerPersonaText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  conversation: { flexGrow: 1, width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 24, paddingBottom: 24 },
+  day: { textAlign: 'center', fontSize: 12, fontWeight: '500', marginBottom: 18 },
+  sentRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingTop: 5, paddingRight: 2 },
+  assistantRow: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 36 },
+  assistantLogo: { width: 26, height: 26, borderRadius: 13 },
+  details: { gap: 10, marginVertical: 15 },
+  detailRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  detailValue: { flex: 1, textAlign: 'right', fontWeight: '500', fontSize: 14 },
+  saveButton: { flexDirection: 'row', gap: 6, backgroundColor: '#06644e', borderRadius: 24, paddingHorizontal: 8 },
+  conversation: { flexGrow: 1, width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 20, paddingBottom: 16 },
   welcomeConversation: { justifyContent: 'center' },
   welcome: { paddingVertical: 24, alignItems: 'center' },
-  welcomeMark: { width: 68, height: 68, borderRadius: 22, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', marginBottom: 20 },
-  welcomeLogo: { width: 68, height: 68, borderRadius: 22 },
-  eyebrow: { fontSize: 14, marginBottom: 10 },
+  welcomeMark: { width: 76, height: 76, borderRadius: 38, borderWidth: 5, borderColor: "#81e1b34d", overflow: 'hidden', alignItems: 'center', justifyContent: 'center', marginBottom: 20 },
+  welcomeLogo: { width: 66, height: 66, borderRadius: 33 },
+  eyebrow: { fontSize: 14, fontWeight: '500', marginBottom: 10 },
   welcomeTitle: { fontSize: 28, lineHeight: 35, fontWeight: '600', letterSpacing: -0.8, textAlign: 'center', maxWidth: 340 },
   welcomeSubtitle: { fontSize: 14, lineHeight: 21, textAlign: 'center', maxWidth: 300, marginTop: 12 },
-  capsuleContainer: { width: '100%', maxWidth: 380, maxHeight: 148, marginTop: 20 },
-  capsuleList: { gap: 8 },
-  capsulePill: { flexDirection: 'row', alignItems: 'center', height: 44, borderRadius: 22, borderWidth: 1, paddingHorizontal: 16, gap: 10 },
-  capsuleText: { fontSize: 13, fontWeight: '500', flexShrink: 1 },
-  messageGroup: { marginBottom: 24 },
+  capsuleContainer: { width: '100%', maxWidth: 380, marginTop: 22, gap: 9 },
+  morePrompts: { flexDirection: 'row', alignSelf: 'center', alignItems: 'center', gap: 4, minHeight: 44 },
+  capsulePill: { flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingVertical: 10, borderRadius: 24, borderWidth: 1, paddingHorizontal: 16, gap: 10 },
+  capsuleText: { fontSize: 14, lineHeight: 20, fontWeight: '500', flexShrink: 1 },
+  messageGroup: { marginBottom: 16 },
   messageText: { fontSize: 16, lineHeight: 25 },
   userMessage: { alignSelf: 'flex-end', maxWidth: '86%', alignItems: 'flex-end' },
-  userBubble: { borderRadius: 22, paddingHorizontal: 16, paddingVertical: 12 },
+  userBubble: { backgroundColor: '#08614c', borderRadius: 22, borderBottomRightRadius: 5, paddingHorizontal: 16, paddingVertical: 12 },
   messageImage: { width: 190, maxWidth: '100%', height: 140, borderRadius: 14, marginBottom: 10 },
   deliveryStatus: { fontSize: 11, marginTop: 6, marginRight: 4 },
   retryButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 },
   actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   actionChip: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44, maxWidth: '100%' },
-  copyButton: { minWidth: 44, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', marginLeft: -12, paddingHorizontal: 12 },
   thinking: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12, marginBottom: 16 },
   scrollButton: { position: 'absolute', bottom: 12, alignSelf: 'center', width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   composerArea: { paddingHorizontal: 12, paddingTop: 8 },
-  composer: { width: '100%', maxWidth: 736, alignSelf: 'center', borderWidth: 1, borderRadius: 28, padding: 6 },
-  input: { fontSize: 16, lineHeight: 23, minHeight: 46, maxHeight: 140, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 8 },
-  composerToolbar: { flexDirection: 'row', alignItems: 'center', paddingRight: 2 },
-  sendButton: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#0d631b', alignItems: 'center', justifyContent: 'center' },
+  composer: { width: '100%', maxWidth: 736, alignSelf: 'center', gap: 8 },
+  input: { flex: 1, minWidth: 0, fontSize: 15, lineHeight: 22, minHeight: 50, maxHeight: 120, paddingRight: 12, paddingVertical: 12 },
+  composerToolbar: { flexDirection: 'row', alignItems: 'flex-end', gap: 10 },
+  textField: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingLeft: 4, borderWidth: 1, borderRadius: 26 },
+  sendButton: { width: 52, height: 52, borderRadius: 26, backgroundColor: '#07634f', alignItems: 'center', justifyContent: 'center' },
   attachmentPreview: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 10, paddingTop: 8 },
   attachmentThumbnail: { width: 52, height: 52, borderRadius: 12 },
   historyBackdrop: { flex: 1, flexDirection: 'row', backgroundColor: 'rgba(0,0,0,0.45)' },
@@ -2956,7 +2945,7 @@ const chatStyles = StyleSheet.create({
   cardBadgeRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
   cardBadgePill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10 },
   cardBadgeText: { fontSize: 12, fontWeight: '700' },
-  cardAmount: { fontSize: 26, fontWeight: '800', marginVertical: 6, letterSpacing: -0.5 },
+  cardAmount: { fontSize: 30, fontWeight: '600', marginVertical: 6, letterSpacing: -0.5 },
   cardDetails: { marginBottom: 14, gap: 4 },
   cardDetailText: { fontSize: 13, lineHeight: 19 },
   cardSavedBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12 },
