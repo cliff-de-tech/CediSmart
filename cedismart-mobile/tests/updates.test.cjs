@@ -20,7 +20,7 @@ function load(file, mocks) {
 }
 
 const asset = code => ({ name: 'CediSmart-' + code + '.apk', digest: 'sha256:' + 'a'.repeat(64), state: 'uploaded' });
-function app({ channel = 'preview', installer, assets = [], offline = false } = {}) {
+function app({ channel = 'preview', installer, assets = [], offline = false, download } = {}) {
   const calls = [];
   const alerts = [];
   const updates = load('appUpdates', {
@@ -38,7 +38,12 @@ function app({ channel = 'preview', installer, assets = [], offline = false } = 
     },
     'expo-file-system/legacy': {
       cacheDirectory: 'file:///cache/',
-      downloadAsync: async () => { calls.push('download'); return { status: 200 }; },
+      createDownloadResumable: (url, file, options, progress) => ({
+        downloadAsync: async () => {
+          calls.push('download');
+          return download ? download(progress) : { status: 200 };
+        },
+      }),
     },
     'expo-constants': { default: {} },
     '@react-native-async-storage/async-storage': { default: { getItem: async () => null, setItem: async () => {} } },
@@ -77,6 +82,95 @@ test('the installer receives the selected build and digest after user confirmati
   a.alerts[0][2][1].onPress();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(installed, [[4, 'a'.repeat(64)]]);
+});
+
+test('native download publishes progress globally, verifies before installer launch, and ignores repeated checks', async () => {
+  const phases = [];
+  let finishDownload, reportProgress, finishInstall;
+  const a = app({ assets: [asset(4)], download: progress => {
+    reportProgress = progress;
+    return new Promise(resolve => { finishDownload = resolve; });
+  }, installer: {
+    versionCode: 3, requestInstallPermission: async () => true,
+    install: () => new Promise(resolve => { finishInstall = resolve; }),
+  } });
+  const unsubscribe = a.subscribeApkUpdateStatus(() => phases.push(a.getApkUpdateStatus().phase));
+  await a.automaticUpdateCheck();
+  assert.equal(a.getApkUpdateStatus().phase, 'idle');
+  a.alerts[0][2][1].onPress();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(a.getApkUpdateStatus().phase, 'downloading');
+  assert.equal(a.isApkUpdateBusy(a.getApkUpdateStatus()), true);
+  reportProgress({ totalBytesWritten: 10, totalBytesExpectedToWrite: -1 });
+  assert.equal(a.getApkUpdateStatus().percent, null);
+  reportProgress({ totalBytesWritten: 50, totalBytesExpectedToWrite: 200 });
+  assert.equal(a.getApkUpdateStatus().percent, 25);
+  assert.equal(a.getApkUpdateStatus().bytesWritten, 50);
+  await a.checkForUpdates(false);
+  a.alerts[0][2][1].onPress();
+  assert.deepEqual(a.calls, ['release', 'download']);
+  finishDownload({ status: 200 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(a.getApkUpdateStatus().phase, 'verifying');
+  assert.equal(a.isApkUpdateBusy(a.getApkUpdateStatus()), true);
+  finishInstall(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(a.getApkUpdateStatus().phase, 'installer-opened');
+  assert.equal(a.isApkUpdateBusy(a.getApkUpdateStatus()), false);
+  assert.ok(phases.includes('downloading') && phases.includes('verifying'));
+  unsubscribe();
+});
+
+test('the GitHub asset size provides a percentage when the native total is absent', async () => {
+  let reportProgress, finishDownload;
+  const a = app({ assets: [{ ...asset(4), size: 200 }], download: progress => {
+    reportProgress = progress;
+    return new Promise(resolve => { finishDownload = resolve; });
+  }, installer: { versionCode: 3, requestInstallPermission: async () => true, install: async () => true } });
+  await a.checkForUpdates(false);
+  a.alerts[0][2][1].onPress();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(a.getApkUpdateStatus().percent, 0);
+  reportProgress({ totalBytesWritten: 150, totalBytesExpectedToWrite: -1 });
+  assert.equal(a.getApkUpdateStatus().percent, 75);
+  finishDownload({ status: 200 });
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test('native download error resets busy state and does not launch installer; retry is allowed', async () => {
+  let downloaded = 0, installed = 0;
+  const a = app({ assets: [asset(4)], download: () => ({ status: ++downloaded === 1 ? 503 : 200 }), installer: {
+    versionCode: 3, requestInstallPermission: async () => true,
+    install: async () => { installed++; },
+  } });
+  await a.checkForUpdates(false);
+  a.alerts[0][2][1].onPress();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(a.getApkUpdateStatus().phase, 'error');
+  assert.equal(a.isApkUpdateBusy(a.getApkUpdateStatus()), false);
+  assert.equal(installed, 0);
+  await a.checkForUpdates(false);
+  a.alerts.findLast(alert => alert[0] === 'Android update available')[2][1].onPress();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(a.getApkUpdateStatus().phase, 'installer-opened');
+  assert.equal(installed, 1);
+});
+
+test('installation permission and external browser handoff are not marked as active downloads', async () => {
+  const permission = app({ assets: [asset(4)], installer: {
+    versionCode: 3, requestInstallPermission: async () => false,
+  } });
+  await permission.checkForUpdates(false);
+  permission.alerts[0][2][1].onPress();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(permission.getApkUpdateStatus().phase, 'permission');
+  assert.deepEqual(permission.calls, ['release']);
+  const browser = app({ assets: [asset(4)] });
+  await browser.checkForUpdates(false);
+  browser.alerts[0][2][1].onPress();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(browser.getApkUpdateStatus().phase, 'browser');
+  assert.equal(browser.isApkUpdateBusy(browser.getApkUpdateStatus()), false);
 });
 
 test('automatic checks are throttled and do not start APK downloads', async () => {

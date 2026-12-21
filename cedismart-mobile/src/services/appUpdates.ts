@@ -12,8 +12,50 @@ const preview = Platform.OS === 'android' && Updates.channel === 'preview';
 export const appVersion = Updates.runtimeVersion || Constants.expoConfig?.version || 'unknown';
 export const updateMode = preview ? 'Automatic · APKs need approval' : 'Automatic on launch';
 
-type Apk = { code: number; url: string; digest: string };
-type Asset = { name: string; digest?: string; state: string };
+type Apk = { code: number; url: string; digest: string; size: number | null };
+type Asset = { name: string; digest?: string; state: string; size?: number };
+
+type ApkUpdatePhase = 'idle' | 'preparing' | 'permission' | 'downloading' | 'verifying' | 'installer-opened' | 'browser' | 'error';
+export type ApkUpdateStatus = Readonly<{
+  phase: ApkUpdatePhase;
+  build: number | null;
+  bytesWritten: number;
+  bytesExpected: number | null;
+  percent: number | null;
+}>;
+
+// Shared snapshot: automatic checks can start the download outside Settings.
+let apkStatus: ApkUpdateStatus = { phase: 'idle', build: null, bytesWritten: 0, bytesExpected: null, percent: null };
+const apkListeners = new Set<() => void>();
+export const getApkUpdateStatus = () => apkStatus;
+export function subscribeApkUpdateStatus(listener: () => void) {
+  apkListeners.add(listener);
+  return () => { apkListeners.delete(listener); };
+}
+export function isApkUpdateBusy(status: ApkUpdateStatus) {
+  return status.phase === 'preparing' || status.phase === 'downloading' || status.phase === 'verifying';
+}
+function setApkStatus(status: ApkUpdateStatus) {
+  apkStatus = status;
+  for (const listener of apkListeners) listener();
+}
+function setApkPhase(phase: ApkUpdatePhase, build: number) {
+  setApkStatus({ ...apkStatus, phase, build });
+}
+function reportDownloadProgress({ totalBytesWritten, totalBytesExpectedToWrite }: {
+  totalBytesWritten: number;
+  totalBytesExpectedToWrite: number;
+}) {
+  if (apkStatus.phase !== 'downloading') return;
+  const bytesWritten = Number.isFinite(totalBytesWritten) ? Math.max(0, totalBytesWritten) : 0;
+  const bytesExpected = Number.isFinite(totalBytesExpectedToWrite) && totalBytesExpectedToWrite > 0
+    ? totalBytesExpectedToWrite : apkStatus.bytesExpected;
+  const percent = bytesExpected === null ? null : Math.min(100, Math.floor(bytesWritten / bytesExpected * 100));
+  // Avoid re-rendering Settings for every small native download chunk.
+  if (percent === apkStatus.percent && bytesExpected === apkStatus.bytesExpected &&
+      Math.floor(bytesWritten / 1048576) === Math.floor(apkStatus.bytesWritten / 1048576)) return;
+  setApkStatus({ ...apkStatus, bytesWritten, bytesExpected, percent });
+}
 
 export function newerApk(assets: Asset[], installed: number): Apk | undefined {
   let latest: Apk | undefined;
@@ -26,6 +68,7 @@ export function newerApk(assets: Asset[], installed: number): Apk | undefined {
       throw new Error('Missing release checksum');
     }
     latest = { code, digest: asset.digest.slice(7),
+      size: typeof asset.size === 'number' && Number.isSafeInteger(asset.size) && asset.size > 0 ? asset.size : null,
       url: `https://github.com/${repo}/releases/download/${release}/${asset.name}` };
   }
   return latest;
@@ -44,25 +87,37 @@ async function findApk() {
 }
 
 let installing = false;
+let downloadAttempt = 0;
 async function install(apk: Apk) {
   if (installing) return;
   installing = true;
+  const attempt = ++downloadAttempt;
   try {
+    setApkStatus({ phase: 'preparing', build: apk.code, bytesWritten: 0, bytesExpected: apk.size, percent: apk.size === null ? null : 0 });
     if (!installer) {
       // OTA bridge for the original build, which cannot invoke the installer itself.
       await Linking.openURL(apk.url);
+      setApkPhase('browser', apk.code);
       return;
     }
     if (!await installer.requestInstallPermission()) {
+      setApkPhase('permission', apk.code);
       Alert.alert('Allow installation', 'After allowing CediSmart to install updates, tap Check for Updates again.');
       return;
     }
     if (!FileSystem.cacheDirectory) throw new Error('No app cache');
-    Alert.alert('Downloading update', 'Keep CediSmart open. Android will ask you to confirm after verification.');
-    const file = await FileSystem.downloadAsync(apk.url, FileSystem.cacheDirectory + 'cedismart-update.apk');
-    if (file.status !== 200) throw new Error('Download failed');
+    setApkPhase('downloading', apk.code);
+    Alert.alert('Downloading update', 'Keep CediSmart open. You can see progress in Settings → App & System. Android will ask you to confirm after verification.');
+    const download = FileSystem.createDownloadResumable(apk.url, FileSystem.cacheDirectory + 'cedismart-update.apk', {}, progress => {
+      if (attempt === downloadAttempt) reportDownloadProgress(progress);
+    });
+    const file = await download.downloadAsync();
+    if (!file || file.status !== 200) throw new Error('Download failed');
+    setApkStatus({ ...apkStatus, phase: 'verifying', percent: 100 });
     await installer.install(apk.code, apk.digest);
+    setApkPhase('installer-opened', apk.code);
   } catch {
+    setApkPhase('error', apk.code);
     Alert.alert('Update unavailable', 'Could not download, verify or open this build. Keep your current app installed and try again later.');
   } finally {
     installing = false;
@@ -87,7 +142,7 @@ function checkNative() {
 
 let lastCheck = 0;
 export async function automaticUpdateCheck() {
-  if (__DEV__ || !preview || Date.now() - lastCheck < 12 * 3600000) return;
+  if (__DEV__ || !preview || installing || Date.now() - lastCheck < 12 * 3600000) return;
   lastCheck = Date.now();
   try {
     const apk = await checkNative();
@@ -109,6 +164,7 @@ function restartPrompt() {
 }
 
 export async function checkForUpdates(pending: boolean) {
+  if (installing) return;
   if (__DEV__) {
     Alert.alert('Development build', 'Check for updates from an installed preview or production build.');
     return;

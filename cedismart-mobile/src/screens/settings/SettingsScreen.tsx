@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from 'react';
 import { GlassSheetBackground } from '../../components/glass/GlassSheetBackground';
 import { GlassSurface } from '../../components/glass/GlassSurface';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -28,7 +28,7 @@ import * as Sharing from 'expo-sharing';
 import { useProfilePhoto } from '../../hooks/useProfilePhoto';
 import NetInfo from '@react-native-community/netinfo';
 import * as Updates from 'expo-updates';
-import { appVersion, checkForUpdates, updateMode } from '../../services/appUpdates';
+import { appVersion, checkForUpdates, updateMode, getApkUpdateStatus, subscribeApkUpdateStatus, isApkUpdateBusy, type ApkUpdateStatus } from '../../services/appUpdates';
 import { useOfflineSync } from '../../hooks/useOfflineSync';
 import PINPad from '../../components/shared/PINPad';
 import { formatGHS } from '../../utils/currency';
@@ -171,6 +171,48 @@ const SettingItem = ({ icon: Icon, title, value, onPress, color, children, hideC
   );
 };
 
+
+const AndroidUpdateProgress = ({ status, isDark }: { status: ApkUpdateStatus; isDark: boolean }) => {
+  if (status.phase === 'idle') return null;
+  const labels = {
+    preparing: 'Preparing download…',
+    permission: 'Allow installation, then check again',
+    downloading: 'Downloading update',
+    verifying: 'Verifying APK and signature…',
+    'installer-opened': 'Confirm update in the Android installer',
+    browser: 'Check downloads in your browser',
+    error: 'Update failed. Check your connection and try again.',
+  } as const;
+  const downloading = status.phase === 'downloading';
+  const mib = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
+  const detail = downloading
+    ? status.bytesExpected === null ? `${mib(status.bytesWritten)} downloaded` : `${mib(status.bytesWritten)} of ${mib(status.bytesExpected)}`
+    : `Android build ${status.build}`;
+  const accent = isDark ? '#4ade80' : '#0d631b';
+  const labelColor = isDark ? '#e1e3e0' : '#1C1C2E';
+  return (
+    <View style={{ paddingHorizontal: 18, paddingVertical: 12, gap: 8 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <Text style={{ flex: 1, color: labelColor, fontSize: 13, fontWeight: '600' }}>{labels[status.phase]}</Text>
+        {downloading && status.percent !== null ? (
+          <Text style={{ color: accent, fontSize: 14, fontWeight: '700' }}>{status.percent}%</Text>
+        ) : isApkUpdateBusy(status) ? <ActivityIndicator size="small" color={accent} /> : null}
+      </View>
+      {downloading && status.percent !== null && (
+        <View
+          accessible
+          accessibilityRole="progressbar"
+          accessibilityLabel="Android update download"
+          accessibilityValue={{ min: 0, max: 100, now: status.percent }}
+          style={{ height: 6, borderRadius: 6, backgroundColor: isDark ? '#33443a' : '#e5e7eb', overflow: 'hidden' }}
+        >
+          <View style={{ height: '100%', width: `${status.percent}%`, borderRadius: 6, backgroundColor: accent }} />
+        </View>
+      )}
+      <Text style={{ color: isDark ? '#9ca3af' : '#6b7280', fontSize: 12 }}>{detail}</Text>
+    </View>
+  );
+};
 
 const SettingsScreen = ({ navigation, route }: any) => {
   const { clearance: tabBarClearance } = useGlassTabBarMetrics();
@@ -324,7 +366,9 @@ const SettingsScreen = ({ navigation, route }: any) => {
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
 
   const { isUpdatePending, isDownloading, isChecking } = Updates.useUpdates();
-  const updateBusy = isCheckingUpdate || isDownloading || isChecking;
+  const apkUpdateStatus = useSyncExternalStore(subscribeApkUpdateStatus, getApkUpdateStatus);
+  const apkUpdateBusy = isApkUpdateBusy(apkUpdateStatus);
+  const updateBusy = isCheckingUpdate || isDownloading || isChecking || apkUpdateBusy;
   const handleCheckForUpdates = async () => {
     if (updateBusy) return;
     setIsCheckingUpdate(true);
@@ -2344,15 +2388,16 @@ const SettingsScreen = ({ navigation, route }: any) => {
                 icon={RefreshCw}
                 color={isDark ? '#4ade80' : '#0d631b'}
                 title="Check for Updates"
-                value={updateBusy ? "Checking for updates…" : isUpdatePending ? "Restart to update" : `v${appVersion} · Tap to check`}
-                onPress={handleCheckForUpdates}
+                value={apkUpdateBusy ? "Android update in progress…" : updateBusy ? "Checking for updates…" : isUpdatePending ? "Restart to update" : `v${appVersion} · Tap to check`}
+                onPress={updateBusy ? undefined : handleCheckForUpdates}
               />
               <SettingItem
                 icon={Sparkles}
                 title="Update Mode"
                 value={updateMode}
-                isLast
+                isLast={apkUpdateStatus.phase === 'idle'}
               />
+              <AndroidUpdateProgress status={apkUpdateStatus} isDark={isDark} />
             </SettingsGroup>
           </View>
 
