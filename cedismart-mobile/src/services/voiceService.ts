@@ -47,7 +47,7 @@ class VoiceService {
 
   /** Play neural audio; cancellation invalidates pending file writes and stale callbacks. */
   async speakNeural(
-    audioBase64: string,
+    audioBase64: string | number,
     onStart?: () => void,
     onDone?: () => void,
     onError?: (error: any) => void,
@@ -75,16 +75,23 @@ class VoiceService {
         interruptionMode: 'doNotMix',
       });
       if (generation !== this.generation) return;
-      const isMp3 = audioBase64.startsWith('SUQz') || audioBase64.startsWith('//');
-      const ext = isMp3 ? 'mp3' : 'wav';
-      const tempUri = `${FileSystem.cacheDirectory}neural_${Date.now()}_${generation}.${ext}`;
-      this.activeFile = tempUri;
-      await FileSystem.writeAsStringAsync(tempUri, audioBase64, { encoding: FileSystem.EncodingType.Base64 });
-      if (generation !== this.generation) {
-        void FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
-        return;
+      // A bundled greeting is already playable by Expo. Generated speech arrives as base64.
+      let source: number | { uri: string };
+      if (typeof audioBase64 === 'number') {
+        source = audioBase64;
+      } else {
+        const isMp3 = audioBase64.startsWith('SUQz') || audioBase64.startsWith('//');
+        const ext = isMp3 ? 'mp3' : 'wav';
+        const tempUri = `${FileSystem.cacheDirectory}neural_${Date.now()}_${generation}.${ext}`;
+        this.activeFile = tempUri;
+        await FileSystem.writeAsStringAsync(tempUri, audioBase64, { encoding: FileSystem.EncodingType.Base64 });
+        if (generation !== this.generation) {
+          void FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
+          return;
+        }
+        source = { uri: tempUri };
       }
-      const player = createAudioPlayer({ uri: tempUri }, { updateInterval: 100, keepAudioSessionActive: true });
+      const player = createAudioPlayer(source, { updateInterval: 100, keepAudioSessionActive: true });
       player.volume = 1.0;
       this.activePlayer = player;
       let started = false;

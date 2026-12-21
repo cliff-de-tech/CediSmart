@@ -12,6 +12,7 @@ export class VoiceCapture {
   private frameSamples = 0;
   private frameEnergy = 0;
   private lastSignal = 0;
+  private speechStart: number | null = null;
   private detection = this.detector.update(0);
 
   get hasSignal() {
@@ -49,23 +50,37 @@ export class VoiceCapture {
         this.frameSamples = this.frameEnergy = 0;
       }
     }
+    if (this.detection.hasSpeech && this.speechStart === null) {
+      // Preserve pre-roll for words spoken before the detector calibrated.
+      this.speechStart = Math.max(0, Math.round((this.detection.firstSpeechAt / 1000 - 0.32) * this.sampleRate));
+    }
     this.chunks.push(mono);
     this.samples += mono.length;
     const durationMillis = this.samples / this.sampleRate * 1000;
     this.retainedSamples += mono.length;
     // Only keep enough pre-roll to include the detector's entire lookback.
-    if (!this.detection.hasSpeech) {
-      while (this.chunks.length && this.retainedSamples - this.chunks[0].length >= this.sampleRate * 2.3) {
-        this.retainedSamples -= this.chunks.shift()!.length;
-      }
-    }
+    if (!this.detection.hasSpeech) this.keepRecent(2.3);
     return { ...this.detection, durationMillis, noSignal: !this.lastSignal && durationMillis >= 8000 };
   }
 
+  // Drop earlier playback before retaining a possible interruption.
+  keepRecent(seconds: number) {
+    while (this.chunks.length && this.retainedSamples - this.chunks[0].length >= this.sampleRate * seconds) {
+      this.retainedSamples -= this.chunks.shift()!.length;
+    }
+  }
+
+  /** Omit long leading silence and part of the confirmed pause from uploads. */
+  turnAudio() {
+    const leading = this.speechStart === null ? this.retainedSamples : this.samples - this.speechStart;
+    return this.toWavBase64(leading / this.sampleRate, this.detection.shouldSend && this.samples / this.sampleRate < 45 ? 0.28 : 0);
+  }
+
   /** Uses the device's actual rate, never a hard-coded codec label or rate. */
-  toWavBase64(maxSeconds?: number): string {
+  toWavBase64(maxSeconds?: number, trimEndSeconds = 0): string {
     if (!this.retainedSamples || !this.sampleRate) throw new Error('No microphone audio received');
-    const count = maxSeconds ? Math.min(this.retainedSamples, Math.round(maxSeconds * this.sampleRate)) : this.retainedSamples;
+    const window = maxSeconds ? Math.min(this.retainedSamples, Math.round(maxSeconds * this.sampleRate)) : this.retainedSamples;
+    const count = Math.max(1, window - Math.round(trimEndSeconds * this.sampleRate));
     const bytes = new Uint8Array(44 + count * 2);
     const view = new DataView(bytes.buffer);
     const text = (offset: number, value: string) => {
@@ -77,10 +92,11 @@ export class VoiceCapture {
     view.setUint32(28, this.sampleRate * 2, true); view.setUint16(32, 2, true);
     view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, count * 2, true);
     let offset = 44;
-    let skip = this.retainedSamples - count;
+    let skip = this.retainedSamples - window;
     for (const chunk of this.chunks) {
       if (skip >= chunk.length) { skip -= chunk.length; continue; }
-      for (const sample of chunk.subarray(skip)) {
+      if (offset === bytes.length) break;
+      for (const sample of chunk.subarray(skip, skip + (bytes.length - offset) / 2)) {
         view.setInt16(offset, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
         offset += 2;
       }

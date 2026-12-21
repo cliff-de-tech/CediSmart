@@ -25,8 +25,8 @@ const { SpeechDetector, recognitionError } = loadTS('src/services/voiceSession.t
 test('quiet speech is submitted only after a full pause', () => {
   const detector = new SpeechDetector();
   for (let t = 100; t <= 1200; t += 100) assert.equal(detector.update(t, -55).shouldSend, false);
-  for (let t = 1300; t < 2200; t += 100) assert.equal(detector.update(t, -80).shouldSend, false);
-  assert.equal(detector.update(2200, -80).shouldSend, true);
+  for (let t = 1300; t < 2000; t += 100) assert.equal(detector.update(t, -80).shouldSend, false);
+  assert.equal(detector.update(2000, -80).shouldSend, true);
 });
 
 test('short pauses and quieter trailing syllables do not cut off a sentence', () => {
@@ -218,7 +218,7 @@ test('short greeting after zero-filled startup submits over room noise, even ins
     for (let i = 0; i < 4; i++) mic(v, 100, 0, rate);
     for (let i = 0; i < 5; i++) assert.equal(mic(v, 100, 0.005, rate).hasSpeech, false);
     assert.equal(mic(v, 100, 0.08, rate).hasSpeech, true);
-    for (let i = 0; i < 9; i++) assert.equal(mic(v, 100, 0.005, rate).shouldSend, false);
+    for (let i = 0; i < 5; i++) assert.equal(mic(v, 100, 0.005, rate).shouldSend, false);
     assert.equal(mic(v, 100, 0.005, rate).shouldSend, true);
   }
 });
@@ -308,4 +308,62 @@ test('quoting an old transaction never puts it inside the command and stopped me
   assert.equal(history.length,2);
   assert.equal(history[0].role,'model');
   assert.equal(history[1].content,'explain');
+});
+
+test('noise gate lifting after speech and an isolated click do not hold the mic open', () => {
+  for (const noise of [0.004,0.018]) {
+    const v = new VoiceCapture();
+    mic(v, 600, 0.0001);
+    mic(v, 620, 0.12);
+    mic(v, 240, noise);
+    mic(v, 20, 0.13);
+    let sent = false;
+    for (let t=0; t<1000; t+=100) sent ||= mic(v,100,noise).shouldSend;
+    assert.ok(sent);
+  }
+});
+
+test('trimmed upload keeps the first word, including before calibration', () => {
+  const v = new VoiceCapture();
+  mic(v,1260,0.16);
+  assert.ok(mic(v,800,0.001).shouldSend);
+  const wav = Buffer.from(v.turnAudio(), 'base64');
+  assert.ok(wav.readInt16LE(50)>0);
+  assert.equal(wav.length,44+1780*32);
+  const late = new VoiceCapture();
+  mic(late,4000,0.0001);
+  mic(late,180,0.1);
+  assert.ok(mic(late,600,0.0001).shouldSend);
+  assert.equal(Buffer.from(late.turnAudio(),'base64').length,44+820*32);
+});
+
+test('only standalone greetings and playback controls match', () => {
+  const { isGreeting, isPlaybackControl } = loadTS('src/services/voiceSession.ts');
+  assert.ok(isGreeting('Hi!'));
+  assert.ok(isGreeting('Hello Akosua.'));
+  assert.ok(!isGreeting('Hi, check my balance.'));
+  assert.ok(isPlaybackControl('Please stop.'));
+  assert.ok(!isPlaybackControl('Stop, what about last month?'));
+});
+
+test('a bundled greeting plays without a temporary file or synthesis', async () => {
+  let writes = 0, done = 0;
+  const h = playbackHarness(async () => { writes++; });
+  await h.service.speakNeural(42, undefined, () => done++);
+  h.players[0].emit({ playing:true, currentTime:0.01, duration:2 });
+  h.players[0].emit({ didJustFinish:true, currentTime:2, duration:2 });
+  assert.equal(writes,0);
+  assert.equal(done,1);
+  assert.equal(h.deleted.length,0);
+});
+
+test('recent playback monitoring drops earlier speaker audio before handing over', () => {
+  const v = new VoiceCapture();
+  mic(v,500,0.0001);
+  for (let i=0; i<60; i++) {
+    mic(v,100,0.08);
+    v.keepRecent(2);
+  }
+  assert.ok(Buffer.from(v.turnAudio(),'base64').length<=44+2000*32);
+  assert.ok(mic(v,800,0.0001).shouldSend);
 });

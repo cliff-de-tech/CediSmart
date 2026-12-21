@@ -53,6 +53,8 @@ import { VoiceOrb, VoiceState } from './VoiceOrb';
 import { voiceService, VoicePlaybackFeedback } from '../../services/voiceService';
 import {
   recognitionError,
+  isGreeting,
+  isPlaybackControl,
   VOICE_RECOGNITION_TIMEOUT_MS,
   VOICE_SYNTHESIS_TIMEOUT_MS,
 } from '../../services/voiceSession';
@@ -90,6 +92,13 @@ export const VOICE_PERSONAS: Record<
   akosua: { name: 'Akosua', label: '👩 Akosua', gender: 'female', desc: 'Warm Female' },
   kwame: { name: 'Kwame', label: '👨 Kwame', gender: 'male', desc: 'Confident Male' },
   esi: { name: 'Esi', label: '👩 Esi', gender: 'female', desc: 'Energetic Female' },
+};
+
+// Generated once with the same three CediSmart voices used for dynamic answers.
+const greetings: Record<VoicePersona, number> = {
+  akosua: require('../../assets/audio/akosua.mp3'),
+  kwame: require('../../assets/audio/kwame.mp3'),
+  esi: require('../../assets/audio/esi.mp3'),
 };
 
 export interface VoiceSupportModalProps {
@@ -143,7 +152,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const [interruptedTrigger, setInterruptedTrigger] = useState(0);
   const [isCompactView, setIsCompactView] = useState(false);
   const [liveCaptions, setLiveCaptions] = useState(true);
-  const [allowInterruption, setAllowInterruption] = useState(false);
+  const [allowInterruption, setAllowInterruption] = useState(true);
   const [monitoring, setMonitoring] = useState(false);
   const [partial, setPartial] = useState('');
   const [captionFailed, setCaptionFailed] = useState(false);
@@ -152,8 +161,10 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const previewRef = useRef<AbortController | null>(null);
   const captionRef = useRef<AbortController | null>(null);
   const captionAt = useRef(0);
+  // A turn begun during playback always requires review before a transaction can be saved.
+  const overlapRef = useRef<{ playing: string | null } | null>(null);
   const heardRef = useRef(false);
-  const monitorRef = useRef<{ reply: string; clip: VoiceCapture } | null>(null);
+  const monitorRef = useRef<{ reply: string; clip: VoiceCapture; preparing: boolean } | null>(null);
   const silent = quiet || hideAmounts;
   const display = (text: string) => privateText(text, hideAmounts);
   const [isMuted, setIsMuted] = useState(false);
@@ -282,7 +293,6 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const captureActiveRef = useRef(false);
   const lastBufferAtRef = useRef(0);
   const microphoneRestartsRef = useRef(0);
-  const retryReplyRef = useRef<string | null>(null);
   const isProcessingRef = useRef(false);
   const activeRef = useRef(false);
   const turnRef = useRef(0);
@@ -416,7 +426,6 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     setDynamicStatus(null);
     captureRef.current = new VoiceCapture();
     retryAudioRef.current = null;
-    retryReplyRef.current = null;
     void voiceService.stop();
     await stopMicrophone();
   };
@@ -461,6 +470,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         });
         if (!isCurrentTurn(turn) || !canListen()) return;
         captureRef.current = new VoiceCapture();
+        overlapRef.current = null;
         setHeardSpeech(false);
         heardRef.current = false;
         setPartial('');
@@ -513,7 +523,6 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     setVoiceError(null);
     setActionToast(null);
     retryAudioRef.current = null;
-    retryReplyRef.current = null;
     setStreamingAiText('');
     setVoiceState('idle');
     void startListeningLoop();
@@ -559,8 +568,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     }
   }, [isTypingInVoice, showAttachMenu, visible]);
 
-  // Keep a single read-only caption request in flight. Results from previous
-  // turns or playback monitors can never become a chat message or action.
+  // Keep a single read-only caption request in flight. Interim text is never a command.
   const requestCaption = async (clip: VoiceCapture, time: number, playback: boolean) => {
     if (captionRef.current || time < captionAt.current || (!playback && !liveCaptions)) return;
     const controller = new AbortController();
@@ -576,8 +584,9 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       if (playback) {
         const monitor = monitorRef.current;
         if (monitor?.clip === clip && isInterruption(text, monitor.reply)) {
-          stopMonitor();
-          void interruptResponse();
+          // "Stop" simply yields the floor. Keep the beginning of a new question,
+          // but never use a provisional caption itself as a financial command.
+          void interruptResponse(isPlaybackControl(text) ? undefined : monitor);
         }
       } else if (captureRef.current === clip && canListen()) {
         setPartial(text);
@@ -593,10 +602,15 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     }
   };
 
-  const startMonitor = async (reply: string, turn: number) => {
+  const startMonitor = async (reply: string, turn: number, preparing = false) => {
     if (!allowInterruption || !microphonePermissionRef.current || mutedRef.current ||
         !isCurrentTurn(turn) || !foregroundRef.current || typingRef.current) return;
-    const monitor = { reply, clip: new VoiceCapture() };
+    if (monitorRef.current) {
+      monitorRef.current.preparing = preparing;
+      monitorRef.current.reply = reply;
+      return;
+    }
+    const monitor = { reply, clip: new VoiceCapture(), preparing };
     monitorRef.current = monitor;
     try {
       await stream.start();
@@ -611,12 +625,18 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const handleMicrophoneBuffer = (buffer: AudioStreamBuffer) => {
     const monitor = monitorRef.current;
     if (monitor) {
-      // Playback audio is never passed to the transaction or conversation endpoint.
+      // Verify speech against the playing reply before handing the mic to a new turn.
       if (mutedRef.current || !activeRef.current || !foregroundRef.current || typingRef.current) return;
       try {
         const state = monitor.clip.append(buffer);
-        if (state.durationMillis >= 650 && state.hasSpeech && !state.shouldSend) {
-          void requestCaption(monitor.clip, state.durationMillis, true);
+        if (monitor.preparing && state.hasSpeech) {
+          // No speaker echo while waiting for synthesis. Hand over without a network round trip.
+          void interruptResponse(monitor);
+        } else if (!monitor.preparing) {
+          if (!captionRef.current) monitor.clip.keepRecent(2);
+          if (state.durationMillis >= 400 && state.hasSpeech && !state.shouldSend) {
+            void requestCaption(monitor.clip, state.durationMillis, true);
+          }
         }
       } catch { stopMonitor(); }
       return;
@@ -631,15 +651,18 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         heardRef.current = true;
         Haptics.selectionAsync().catch(() => {});
       }
-      if (detection.hasSpeech && detection.durationMillis >= 550 && !detection.shouldSend) {
+      if (detection.hasSpeech && detection.lastSpeechAt - detection.firstSpeechAt >= 420 &&
+          detection.durationMillis - detection.lastSpeechAt < 180 && !detection.shouldSend) {
         void requestCaption(captureRef.current, detection.durationMillis, false);
       }
       setHeardSpeech(detection.hasSpeech);
       if (detection.hasSpeech) setListeningHint('');
       if (detection.noSignal) {
-        void stopMicrophone();
-        setVoiceState('idle');
-        setVoiceError('No microphone sound. Check mic access and close any other recording apps, then retry.');
+        // Some Android noise gates return digital silence until the next word.
+        // Keep the stream open so speech can still wake the detector.
+        setListeningHint('No microphone sound · check mic access');
+        captureRef.current = new VoiceCapture();
+        cancelCaption();
       } else if (detection.shouldSend) {
         console.info('[VoiceSupport] Automatic speech submission', {
           durationMs: Math.round(detection.durationMillis), sampleRate: buffer.sampleRate,
@@ -699,6 +722,16 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const playBridgePhrase = (text: string, audioB64: string, turn: number): Promise<void> => {
     return new Promise<void>((resolve) => {
       if (!isCurrentTurn(turn) || silent) { resolve(); return; }
+      const signal = requestRef.current?.signal;
+      const finish = () => {
+        signal?.removeEventListener('abort', finish);
+        if (isCurrentTurn(turn) && !signal?.aborted) {
+          setVoiceState('thinking');
+          setDynamicStatus('Preparing voice…');
+        }
+        resolve();
+      };
+      signal?.addEventListener('abort', finish, { once: true });
       setVoiceState('speaking');
       setDynamicStatus('Speaking…');
       setStreamingAiText(text);
@@ -710,20 +743,15 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
             setDynamicStatus('Speaking…');
           }
         },
-        () => { resolve(); },
-        () => { resolve(); }
+        finish,
+        finish
       );
     });
   };
 
-  const playResponse = async (reply: string, neuralAudio: string | null, turn: number) => {
+  const playResponse = async (reply: string, neuralAudio: string | number | null, turn: number) => {
     if (!isCurrentTurn(turn)) return;
     const feedback: VoicePlaybackFeedback = {
-      onProgress: (fraction) => {
-        if (!isCurrentTurn(turn)) return;
-        const words = reply.split(/\s+/);
-        setStreamingAiText(words.slice(0, Math.max(1, Math.ceil(words.length * fraction))).join(' '));
-      },
       onAudioLevel: (level) => { if (isCurrentTurn(turn)) setAudioLevel(level); },
     };
     const started = () => {
@@ -736,7 +764,6 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     const done = () => {
       if (!isCurrentTurn(turn)) return;
       stopMonitor();
-      retryReplyRef.current = null;
       setStreamingAiText(reply);
       isProcessingRef.current = false;
       setDynamicStatus(null);
@@ -746,36 +773,13 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     };
     const failed = () => {
       if (!isCurrentTurn(turn)) return;
-      stopMonitor();
-      isProcessingRef.current = false;
-      setDynamicStatus(null);
-      setVoiceState('idle');
-      retryReplyRef.current = reply;
-      setStreamingAiText(reply);
-      setVoiceError('Natural voice is unavailable. Your answer is below. Tap Retry voice to try again.');
-      setIsCompactView(true);
+      setListeningHint('Audio unavailable · still listening');
+      done();
     };
-    setStreamingAiText('');
+    setStreamingAiText(reply);
     if (silent) { done(); return; }
-    if (neuralAudio) void voiceService.speakNeural(neuralAudio, started, done, failed, feedback);
+    if (neuralAudio !== null) void voiceService.speakNeural(neuralAudio, started, done, failed, feedback);
     else failed();
-  };
-
-  const retryNaturalVoice = async () => {
-    const reply = retryReplyRef.current;
-    if (!reply || !activeRef.current || isProcessingRef.current) return;
-    isProcessingRef.current = true;
-    const turn = ++turnRef.current;
-    requestRef.current?.abort();
-    const controller = new AbortController();
-    requestRef.current = controller;
-    setVoiceError(null);
-    setVoiceState('thinking');
-    setDynamicStatus('Getting voice ready…');
-    await stopMicrophone();
-    if (!isCurrentTurn(turn)) return;
-    const audio = await synthesizeReply(reply, controller.signal);
-    if (isCurrentTurn(turn)) await playResponse(reply, audio, turn);
   };
 
   /**
@@ -789,7 +793,6 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     const controller = new AbortController();
     requestRef.current = controller;
     setVoiceError(null);
-    retryReplyRef.current = null;
     setStreamingAiText('');
     setActionToast(null);
     const requestStartedAt = Date.now();
@@ -802,7 +805,8 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     try {
       await stopMicrophone();
       if (!isCurrentTurn(turn)) return;
-      const base64Audio = retryAudio || captureRef.current.toWavBase64();
+      const overlap = overlapRef.current;
+      const base64Audio = retryAudio || captureRef.current.turnAudio();
       captureRef.current = new VoiceCapture();
       if (!isCurrentTurn(turn)) return;
       retryAudioRef.current = base64Audio;
@@ -815,11 +819,12 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         user_name: cleanName || userName,
         phone: phone || 'Anonymous',
         initial_context: initialContext,
-        synthesize_audio: !silent,
+        // Return text and action immediately. Never synthesize a bridge we already have.
+        synthesize_audio: false,
         messages: supportHistory(messagesRef.current),
         language,
         voice_persona: voicePersona,
-        auto_pilot: !!user && supportType !== 'auth' && autoPilot,
+        auto_pilot: overlap === null && !!user && supportType !== 'auth' && autoPilot,
         deep_audit: deepAudit,
       }, { signal: controller.signal, timeout: VOICE_RECOGNITION_TIMEOUT_MS });
       if (!isCurrentTurn(turn)) return;
@@ -832,16 +837,24 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         setVoiceError(recognitionFailure);
         return;
       }
-      // Clear the retry buffer before executing any action; never replay financial actions.
+      // Clear the retry buffer before executing any action.
       retryAudioRef.current = null;
       const transcript = res.data?.transcript || '';
       let reply = res.data?.response || "I'm listening, go ahead.";
-      let neuralAudioB64: string | null = res.data?.audio_base64 || null;
+      let neuralAudio: string | number | null = null;
+      let bridgeDone: Promise<void> | undefined;
       const action = res.data?.action;
 
       // Filter out empty background noise or timestamp hallucinations (e.g. "00:00")
       const hasValidSpeech = !isInvalidTranscript(transcript);
 
+      if (overlap && ((overlap.playing && !isInterruption(transcript, overlap.playing)) || isPlaybackControl(transcript))) {
+        isProcessingRef.current = false;
+        setDynamicStatus(null);
+        setVoiceState('idle');
+        void startListeningLoop();
+        return;
+      }
       if (!hasValidSpeech) {
         // Do not mistake an empty transcript for a successful conversation.
         isProcessingRef.current = false;
@@ -866,10 +879,12 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
 
       // Keep proposed actions in chat for review unless Auto-Pilot is explicitly on.
       let card = '';
-      if (supportType === 'auth' && action?.type && action.type !== 'general_reply') {
+      if (language === 'en' && isGreeting(transcript) && (!action?.type || action.type === 'general_reply')) {
+        reply = 'Hi! How can I help you today?';
+        neuralAudio = greetings[voicePersona];
+      } else if (supportType === 'auth' && action?.type && action.type !== 'general_reply') {
         reply = 'Sign in before checking or changing your financial records.';
-        neuralAudioB64 = null;
-      } else if (action?.type === 'create_transaction' && (!autoPilot || !user)) {
+      } else if (action?.type === 'create_transaction' && (overlap !== null || !autoPilot || !user)) {
         const proposal = voiceProposal(action.payload);
         if (proposal) {
           card = `\n[PROPOSED_TRANSACTION: ${JSON.stringify(proposal)}]`;
@@ -877,28 +892,16 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         } else {
           reply = 'Please include the amount, wallet and category. Nothing was saved.';
         }
-        neuralAudioB64 = null;
       } else if (action?.type === 'create_transaction' && action.payload) {
         setDynamicStatus('Recording expense…');
-        const bridge = neuralAudioB64
-          ? { text: reply, base64: neuralAudioB64 }
-          : getPrecachedBridge('expense', voicePersona, language);
-        const bridgePromise = bridge
-          ? playBridgePhrase(bridge.text, bridge.base64, turn)
-          : Promise.resolve();
+        const bridge = getPrecachedBridge('expense', voicePersona, language);
+        if (bridge) bridgeDone = playBridgePhrase(bridge.text, bridge.base64, turn);
         const actionPromise = handleExecuteVoiceTransaction(action.payload, turn);
-        const [_, outcomeText] = await Promise.all([bridgePromise, actionPromise]);
-        if (!isCurrentTurn(turn)) return;
-        reply = outcomeText;
-        neuralAudioB64 = null;
+        reply = await actionPromise;
       } else if (action && action.type === 'check_balance') {
         setDynamicStatus('Checking your balances…');
-        const bridge = neuralAudioB64
-          ? { text: reply, base64: neuralAudioB64 }
-          : getPrecachedBridge('balance', voicePersona, language);
-        const bridgePromise = bridge
-          ? playBridgePhrase(bridge.text, bridge.base64, turn)
-          : Promise.resolve();
+        const bridge = getPrecachedBridge('balance', voicePersona, language);
+        if (bridge) bridgeDone = playBridgePhrase(bridge.text, bridge.base64, turn);
         const fetchPromise = (async () => {
           setActionToast(null);
           try {
@@ -937,18 +940,11 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
             return "I couldn't retrieve your balance right now. Please check your connection and try again.";
           }
         })();
-        const [_, balanceText] = await Promise.all([bridgePromise, fetchPromise]);
-        if (!isCurrentTurn(turn)) return;
-        reply = balanceText;
-        neuralAudioB64 = null;
+        reply = await fetchPromise;
       } else if (action && action.type === 'check_budget') {
         setDynamicStatus('Checking your budgets…');
-        const bridge = neuralAudioB64
-          ? { text: reply, base64: neuralAudioB64 }
-          : getPrecachedBridge('budget', voicePersona, language);
-        const bridgePromise = bridge
-          ? playBridgePhrase(bridge.text, bridge.base64, turn)
-          : Promise.resolve();
+        const bridge = getPrecachedBridge('budget', voicePersona, language);
+        if (bridge) bridgeDone = playBridgePhrase(bridge.text, bridge.base64, turn);
         const budgetPromise = (async () => {
           setActionToast(null);
           try {
@@ -987,18 +983,11 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
             return "I couldn't retrieve your budget right now. Please check your connection and try again.";
           }
         })();
-        const [_, budgetText] = await Promise.all([bridgePromise, budgetPromise]);
-        if (!isCurrentTurn(turn)) return;
-        reply = budgetText;
-        neuralAudioB64 = null;
+        reply = await budgetPromise;
       } else if (action && action.type === 'check_reports') {
         setDynamicStatus('Checking your financial report…');
-        const bridge = neuralAudioB64
-          ? { text: reply, base64: neuralAudioB64 }
-          : getPrecachedBridge('report', voicePersona, language);
-        const bridgePromise = bridge
-          ? playBridgePhrase(bridge.text, bridge.base64, turn)
-          : Promise.resolve();
+        const bridge = getPrecachedBridge('report', voicePersona, language);
+        if (bridge) bridgeDone = playBridgePhrase(bridge.text, bridge.base64, turn);
         const reportPromise = (async () => {
           setActionToast(null);
           try {
@@ -1018,10 +1007,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
             return "I couldn't pull up your report right now. Please check your connection and try again.";
           }
         })();
-        const [_, reportText] = await Promise.all([bridgePromise, reportPromise]);
-        if (!isCurrentTurn(turn)) return;
-        reply = reportText;
-        neuralAudioB64 = null;
+        reply = await reportPromise;
       }
 
       if (!isCurrentTurn(turn)) return;
@@ -1034,15 +1020,18 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         actions: [],
       };
       onAddMessage(aiMsg);
-      // Generate speech only after any action result is known.
-      if (!isCurrentTurn(turn)) return;
-      if (!neuralAudioB64) {
-        setDynamicStatus('Getting voice ready…');
-        neuralAudioB64 = await synthesizeReply(reply, controller.signal);
+      // Render the answer immediately. Prepare its audio while the local bridge plays.
+      setStreamingAiText(reply);
+      if (neuralAudio === null && !silent) {
+        if (!bridgeDone) {
+          setDynamicStatus('Preparing voice…');
+          void startMonitor(reply, turn, true);
+        }
+        neuralAudio = await synthesizeReply(reply, controller.signal);
       }
-
+      if (bridgeDone) await bridgeDone;
       if (!isCurrentTurn(turn)) return;
-      await playResponse(reply, neuralAudioB64, turn);
+      await playResponse(reply, neuralAudio, turn);
     } catch (error: any) {
       if (!isCurrentTurn(turn) || controller.signal.aborted) return;
       console.warn('[VoiceSupport] Recognition failed', {
@@ -1071,7 +1060,6 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     const controller = new AbortController();
     requestRef.current = controller;
     setVoiceError(null);
-    retryReplyRef.current = null;
     retryAudioRef.current = null;
     await voiceService.stop();
     await stopMicrophone();
@@ -1134,7 +1122,8 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       };
       onAddMessage(aiMsg);
       const spoken = voiceText(reply) || 'Review the details in chat.';
-      setDynamicStatus('Getting voice ready…');
+      setStreamingAiText(spoken);
+      setDynamicStatus('Preparing voice…');
       const neuralAudioB64 = await synthesizeReply(spoken, controller.signal);
       if (!isCurrentTurn(turn)) return;
       await playResponse(spoken, neuralAudioB64, turn);
@@ -1213,38 +1202,43 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     }
   };
 
-  const interruptResponse = async () => {
-    stopMonitor();
-    ++turnRef.current;
+  const interruptResponse = (continuation?: NonNullable<typeof monitorRef.current>) => {
+    if (continuation) {
+      // Keep the same native stream. Stopping and restarting here used to cut
+      // the first words off the next question.
+      monitorRef.current = null;
+      cancelCaption();
+      setMonitoring(false);
+    } else stopMonitor();
+    const turn = ++turnRef.current;
     requestRef.current?.abort();
     requestRef.current = null;
     isProcessingRef.current = false;
     setDynamicStatus(null);
     setStreamingAiText('');
     retryAudioRef.current = null;
-    retryReplyRef.current = null;
     setPendingText('');
     setInterruptedTrigger((prev) => prev + 1);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
-    await voiceService.stop();
+    void voiceService.stop();
     setAudioLevel(0);
-    setVoiceState('idle');
-    if (canListen()) void startListeningLoop();
+    if (continuation && isCurrentTurn(turn) && canListen()) {
+      captureRef.current = continuation.clip;
+      overlapRef.current = { playing: continuation.preparing ? null : continuation.reply };
+      captureActiveRef.current = true;
+      heardRef.current = true;
+      setHeardSpeech(true);
+      lastBufferAtRef.current = Date.now();
+      setListeningHint('');
+      setVoiceState('listening');
+    } else {
+      setVoiceState('idle');
+      if (canListen()) void startListeningLoop();
+    }
   };
 
   const handleOrbPress = () => {
-    if (voiceState === 'speaking' || voiceState === 'thinking') {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
-      void interruptResponse();
-    } else if (voiceState === 'listening' && canListen() && captureActiveRef.current) {
-      if (captureRef.current.hasSignal) void stopAndProcessAudio();
-      else setListeningHint('No sound yet. Check your microphone.');
-    } else if (voiceState === 'idle' && !isMuted && !voiceError) {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      void startListeningLoop();
-    } else {
-      Haptics.selectionAsync().catch(() => {});
-    }
+    if (voiceState === 'speaking' || voiceState === 'thinking') interruptResponse();
   };
 
   const handleClose = () => {
@@ -1274,7 +1268,6 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     typingRef.current = true;
     setIsTypingInVoice(true);
     retryAudioRef.current = null;
-    retryReplyRef.current = null;
     void stopMicrophone();
     if (isProcessingRef.current) void interruptResponse();
   };
@@ -1285,7 +1278,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     setAttachedImage(null);
     setIsTypingInVoice(false);
   };
-  const retryLabel = retryReplyRef.current ? 'Retry voice' : retryAudioRef.current
+  const retryLabel = retryAudioRef.current
     ? 'Retry audio' : permissionDenied ? 'Settings' : isTypingInVoice ? 'Retry send' : 'Retry mic';
   const openVoiceOptions = (persona: boolean) => {
     voiceInputRef.current?.blur();
@@ -1295,17 +1288,25 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     setShowVoiceSubmenu(persona);
     setShowAttachMenu(true);
   };
-  const orbLabel = voiceState === 'speaking' ? 'Interrupt response' : voiceState === 'thinking'
-    ? 'Cancel response' : isMuted ? 'Microphone muted' : voiceState === 'listening' ? 'Send recording' : 'Start listening';
+  const canCancel = !isTypingInVoice && !voiceError && (voiceState === 'speaking' || voiceState === 'thinking');
+  const orbLabel = voiceState === 'speaking' ? 'Interrupt response' : 'Cancel response';
+  const orb = (size: number) => {
+    const visual = <VoiceOrb state={isTypingInVoice ? 'idle' : voiceState} audioLevel={audioLevel}
+      size={size} interruptedTrigger={interruptedTrigger} />;
+    return canCancel ? (
+      <TouchableOpacity activeOpacity={0.88} onPress={handleOrbPress}
+        accessibilityRole="button" accessibilityLabel={orbLabel}>{visual}</TouchableOpacity>
+    ) : visual;
+  };
   const statusLabel = voiceError ? 'Voice paused'
     : showAttachMenu ? 'Microphone paused'
     : isTypingInVoice ? 'Mic paused while you type'
-    : voiceState === 'speaking' ? monitoring ? 'Speaking · mic on · speak to interrupt' : 'Speaking · tap the orb to interrupt'
-    : dynamicStatus ? `${dynamicStatus} · tap to cancel`
-    : voiceState === 'thinking' ? 'Understanding · tap the orb to cancel'
+    : voiceState === 'speaking' ? monitoring ? 'Speaking · mic on · speak to interrupt' : 'Speaking'
+    : monitoring ? 'Preparing voice · mic on'
+    : voiceState === 'thinking' ? dynamicStatus || 'Understanding…'
     : isMuted ? 'Microphone muted'
-    : voiceState === 'listening' ? heardSpeech ? 'Hearing you · pause to send'
-      : listeningHint || 'Listening · tap the orb to send'
+    : voiceState === 'listening' ? heardSpeech ? 'Hearing you…'
+      : listeningHint || 'Listening · hands-free'
     : 'Getting ready…';
 
   const height = availableHeight || 740;
@@ -1365,7 +1366,6 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
               <TouchableOpacity onPress={() => {
                 if (isTypingInVoice) { void handleSendTypedInVoice(); return; }
                 if (permissionDenied) { void Linking.openSettings().catch(() => Alert.alert('Open Settings', 'Allow microphone access for CediSmart.')); return; }
-                if (retryReplyRef.current) { void retryNaturalVoice(); return; }
                 if (retryAudioRef.current) { void stopAndProcessAudio(retryAudioRef.current); return; }
                 setVoiceError(null);
                 mutedRef.current = false;
@@ -1381,13 +1381,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
           {(!isCompactView || isTypingInVoice) ? (
             <Animated.View entering={FadeInDown.duration(230)} style={styles.centerOrbWrapper}>
               {!shortComposer && !(voiceError && height < 500) && (
-                <TouchableOpacity
-                  disabled={isTypingInVoice || isMuted && voiceState === 'idle' || !!voiceError}
-                  activeOpacity={0.88} onPress={handleOrbPress} accessibilityRole="button"
-                  accessibilityLabel={isTypingInVoice ? 'Microphone paused' : orbLabel}>
-                  <VoiceOrb state={isTypingInVoice ? 'idle' : voiceState} audioLevel={audioLevel}
-                    size={voiceError ? Math.min(orbSize, 68) : orbSize} interruptedTrigger={interruptedTrigger} />
-                </TouchableOpacity>
+                orb(voiceError ? Math.min(orbSize, 68) : orbSize)
               )}
               {!shortComposer && status}
               {!!caption && !shortComposer && !voiceError && (
@@ -1438,14 +1432,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
 
               {/* Anchored Mini Voice Orb right above bottom controls */}
               <View style={styles.miniOrbWrapper}>
-                <TouchableOpacity
-                  activeOpacity={0.88}
-                  onPress={handleOrbPress}
-                  accessibilityRole="button"
-                  accessibilityLabel={orbLabel}
-                >
-                  <VoiceOrb state={voiceState} audioLevel={audioLevel} size={64} interruptedTrigger={interruptedTrigger} />
-                </TouchableOpacity>
+                {orb(64)}
                 {status}
               </View>
             </View>
