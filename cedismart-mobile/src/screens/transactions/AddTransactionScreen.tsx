@@ -14,6 +14,7 @@ import { useOfflineStore } from '../../stores/offlineStore';
 import { useThemeStore } from '../../stores/themeStore';
 import NetInfo from '@react-native-community/netinfo';
 import apiClient from '../../api/client';
+import { proposalWallet } from '../../services/supportUi';
 import uuid from 'react-native-uuid';
 import { useQueryClient, useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '../../stores/authStore';
@@ -62,14 +63,15 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
   const { addTransaction } = useOfflineStore();
   const queryClient = useQueryClient();
 
+  const proposal = route.params?.proposalClientId ? route.params : undefined;
   const { control, handleSubmit, watch, setValue } = useForm<TransactionForm>({
     defaultValues: {
-      amount: '',
-      transaction_type: 'expense',
+      amount: proposal?.initialAmount || '',
+      transaction_type: proposal?.initialType === 'income' ? 'income' : 'expense',
       account_id: '',
       category_id: '',
-      description: '',
-      transaction_date: toDateString(new Date()),
+      description: proposal?.initialDescription || '',
+      transaction_date: /^\d{4}-\d{2}-\d{2}$/.test(proposal?.initialDate) ? proposal.initialDate : toDateString(new Date()),
     }
   });
 
@@ -108,6 +110,14 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
   // Auto-select last used account or default Cash/first account
   useEffect(() => {
     if (!accounts || accounts.length === 0 || selectedAccountId) return;
+    if (proposal) {
+      const wallet = proposalWallet(proposal.initialWalletName, accounts);
+      if (wallet) {
+        setValue('account_id', wallet.id);
+        setAccountName(wallet.name);
+      }
+      return;
+    }
     let isMounted = true;
     AsyncStorage.getItem('last_used_account_id').then((lastId) => {
       if (!isMounted) return;
@@ -120,7 +130,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
       }
     }).catch(() => {});
     return () => { isMounted = false; };
-  }, [accounts, selectedAccountId, setValue]);
+  }, [accounts, selectedAccountId, setValue, proposal]);
 
   const { data: categories } = useQuery<any[]>({
     queryKey: ['categories', transactionType, user?.id],
@@ -130,6 +140,18 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
     },
     enabled: !!transactionType && !!user?.id,
   });
+
+  const selectedCategoryId = watch('category_id');
+  useEffect(() => {
+    if (!proposal?.initialCategoryName || selectedCategoryId || transactionType !== proposal.initialType) return;
+    const matches = categories?.filter(c => c.category_type === transactionType &&
+      c.name.toLowerCase() === proposal.initialCategoryName.trim().toLowerCase());
+    if (matches?.length === 1) {
+      setValue('category_id', matches[0].id);
+      setCategoryName(matches[0].name);
+      setCategoryColor(matches[0].color || '#707a6c');
+    }
+  }, [proposal, categories, selectedCategoryId, transactionType, setValue]);
 
   const handleParseSMS = async () => {
     if (!smsText.trim()) return;
@@ -259,7 +281,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
     const payload = {
       ...data,
       amount: numericAmount,
-      client_id: uuid.v4().toString(),
+      client_id: proposal?.proposalClientId || uuid.v4().toString(),
       notes: notesPayload,
     };
 

@@ -10,6 +10,7 @@ import {
   ScrollViewInstance,
   KeyboardAvoidingView,
   Platform,
+  AppState,
   ActivityIndicator,
   Alert,
   Clipboard,
@@ -67,6 +68,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import uuid from 'react-native-uuid';
 import { GlassSurface } from '../glass/GlassSurface';
 import { VoiceSupportModal, VoicePersona, VOICE_PERSONAS } from '../voice/VoiceSupportModal';
+import { resolveProposal, restoreSessions, supportHistory, voiceText } from '../../services/supportUi';
+import { VOICE_SYNTHESIS_TIMEOUT_MS } from '../../services/voiceSession';
 import { voiceService } from '../../services/voiceService';
 import { formatGHS } from '../../utils/currency';
 
@@ -106,7 +109,8 @@ export function parseAssistantInteractivePayloads(content: string) {
   while ((match = propTxRegex.exec(content)) !== null) {
     try {
       const parsed = JSON.parse(match[1]);
-      if (parsed && typeof parsed.amount !== 'undefined') {
+      if (parsed && Number.isFinite(Number(parsed.amount)) && Number(parsed.amount) > 0 &&
+          ['category_name', 'description', 'wallet_name', 'transaction_date'].every(k => parsed[k] == null || typeof parsed[k] === 'string')) {
         proposedTxs.push(parsed);
       }
     } catch {}
@@ -118,7 +122,8 @@ export function parseAssistantInteractivePayloads(content: string) {
   while ((match = autoTxRegex.exec(content)) !== null) {
     try {
       const parsed = JSON.parse(match[1]);
-      if (parsed && typeof parsed.amount !== 'undefined') {
+      if (parsed && Number.isFinite(Number(parsed.amount)) && Number(parsed.amount) > 0 &&
+          ['category_name', 'description', 'wallet_name', 'transaction_date'].every(k => parsed[k] == null || typeof parsed[k] === 'string')) {
         autonomousTxs.push(parsed);
       }
     } catch {}
@@ -130,7 +135,7 @@ export function parseAssistantInteractivePayloads(content: string) {
   while ((match = propBudgetRegex.exec(content)) !== null) {
     try {
       const parsed = JSON.parse(match[1]);
-      if (parsed && typeof parsed.monthly_limit !== 'undefined') {
+      if (parsed && typeof parsed.category_name === 'string' && Number(parsed.monthly_limit) > 0) {
         proposedBudgets.push(parsed);
       }
     } catch {}
@@ -167,6 +172,9 @@ export interface Message {
   role: 'user' | 'model';
   content: string;
   imageUri?: string;
+  attachmentName?: string;
+  transactionIds?: string[];
+  savedCards?: string[];
   image_base64?: string;
   image_mime_type?: string;
   actions?: ActionTag[];
@@ -439,7 +447,19 @@ const parseMarkdown = (text: string, isDark: boolean) => {
   });
 };
 
-export const SupportModal: React.FC<SupportModalProps> = ({
+function prepareMessage(message: Message): Message {
+  if (message.role !== 'model' || message.transactionIds) return message;
+  const { proposedTxs } = parseAssistantInteractivePayloads(message.content);
+  return proposedTxs.length ? { ...message, transactionIds: proposedTxs.map(() => uuid.v4().toString()) } : message;
+}
+
+export const SupportModal: React.FC<SupportModalProps> = props => {
+  const owner = useAuthStore(state => state.user?.id);
+  if (!props.visible) return null;
+  return <SupportConversation key={JSON.stringify([owner, props.phone, props.supportType])} {...props} />;
+};
+
+const SupportConversation: React.FC<SupportModalProps> = ({
   visible,
   onClose,
   phone = 'Anonymous',
@@ -480,6 +500,30 @@ export const SupportModal: React.FC<SupportModalProps> = ({
     return '';
   }, [userName, user?.full_name, rawDisplayName]);
 
+  const mounted = useRef(true);
+  const request = useRef<AbortController | null>(null);
+  const speech = useRef<AbortController | null>(null);
+  const voiceOpen = useRef(false);
+  const readAloud = useRef(false);
+  const stopSpeech = useCallback(() => {
+    if (!speech.current) return;
+    speech.current.abort();
+    speech.current = null;
+    void voiceService.stop();
+  }, []);
+  useEffect(() => {
+    mounted.current = true;
+    const sub = AppState.addEventListener('change', state => {
+      if (state !== 'active') stopSpeech();
+    });
+    return () => {
+      mounted.current = false;
+      request.current?.abort();
+      stopSpeech();
+      sub.remove();
+    };
+  }, [stopSpeech]);
+
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const [isHistoryLoaded, setIsHistoryLoaded] = useState(false);
@@ -501,6 +545,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
     uri: string;
     base64: string;
     mimeType: string;
+    name?: string;
   } | null>(null);
 
   const textInputRef = useRef<TextInputInstance>(null);
@@ -520,29 +565,31 @@ export const SupportModal: React.FC<SupportModalProps> = ({
 
   // Fetch accounts & categories for intelligent ledger action execution
   const { data: accounts } = useQuery<any[]>({
-    queryKey: ['accounts'],
+    queryKey: ['accounts', user?.id],
     queryFn: async () => {
       const res = await apiClient.get('/accounts/');
       return res.data;
     },
-    enabled: visible,
+    enabled: visible && !!user && supportType !== 'auth',
   });
 
   const { data: categories } = useQuery<any[]>({
-    queryKey: ['categories'],
+    queryKey: ['categories', user?.id],
     queryFn: async () => {
       const res = await apiClient.get('/categories/');
       return res.data;
     },
-    enabled: visible,
+    enabled: visible && !!user && supportType !== 'auth',
   });
 
   // Tri-Lingual & Autonomous CFO Controls
   const [language, setLanguage] = useState<'en' | 'pidgin' | 'twi'>('en');
   const [voicePersona, setVoicePersona] = useState<VoicePersona>('akosua');
+  const pilotKey = `cedismart_ai_autopilot_${user?.id || 'guest'}`;
   const [autoPilot, setAutoPilot] = useState<boolean>(false);
   const [deepAudit, setDeepAudit] = useState<boolean>(false);
   const [autoSpeak, setAutoSpeak] = useState<boolean>(false);
+  readAloud.current = autoSpeak;
 
   // Proposed & Autonomous Action Card States
   const [cardActionStates, setCardActionStates] = useState<Record<string, 'idle' | 'saving' | 'saved' | 'undone'>>({});
@@ -552,7 +599,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
       try {
         const [savedLang, savedAutoPilot, savedDeepAudit, savedAutoSpeak, savedVoicePersona] = await Promise.all([
           AsyncStorage.getItem('cedismart_ai_language'),
-          AsyncStorage.getItem('cedismart_ai_autopilot'),
+          AsyncStorage.getItem(pilotKey),
           AsyncStorage.getItem('cedismart_ai_deep_audit'),
           AsyncStorage.getItem('cedismart_ai_autospeak'),
           AsyncStorage.getItem('cedismart_voice_persona'),
@@ -567,7 +614,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
         ) {
           setVoicePersona(savedVoicePersona);
         }
-        if (savedAutoPilot !== null) setAutoPilot(savedAutoPilot === 'true');
+        if (savedAutoPilot !== null) setAutoPilot(!!user && supportType !== 'auth' && savedAutoPilot === 'true');
         if (savedDeepAudit !== null) setDeepAudit(savedDeepAudit === 'true');
         if (savedAutoSpeak !== null) setAutoSpeak(savedAutoSpeak === 'true');
       } catch {}
@@ -584,8 +631,12 @@ export const SupportModal: React.FC<SupportModalProps> = ({
   };
 
   const handleToggleAutoPilot = (val: boolean) => {
+    if (val && (!user || supportType === 'auth')) {
+      Alert.alert('Sign in first', 'Auto-Pilot is available after signing in.');
+      return;
+    }
     setAutoPilot(val);
-    AsyncStorage.setItem('cedismart_ai_autopilot', String(val)).catch(() => {});
+    AsyncStorage.setItem(pilotKey, String(val)).catch(() => {});
     Haptics.selectionAsync().catch(() => {});
   };
 
@@ -596,6 +647,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
   };
 
   const handleToggleAutoSpeak = (val: boolean) => {
+    if (!val) stopSpeech();
     setAutoSpeak(val);
     AsyncStorage.setItem('cedismart_ai_autospeak', String(val)).catch(() => {});
     Haptics.selectionAsync().catch(() => {});
@@ -676,7 +728,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
         }
 
         // Migrate from legacy single-session storage if present
-        if (savedSessions.length === 0) {
+        if (!storedSessions) {
           try {
             const legacyStored = await AsyncStorage.getItem(legacyStorageKey);
             if (legacyStored) {
@@ -693,13 +745,19 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                   messages: legacyMsgs,
                 };
                 savedSessions = [migratedSession];
-                AsyncStorage.setItem(sessionsStorageKey, JSON.stringify([migratedSession])).catch(() => {});
+                await AsyncStorage.setItem(sessionsStorageKey, JSON.stringify([migratedSession]));
+                await AsyncStorage.removeItem(legacyStorageKey);
               }
             }
           } catch {}
         }
 
-        // ALWAYS open with a clean, fresh new chat session!
+        if (!mounted.current) return;
+        savedSessions = restoreSessions(savedSessions).map(session => ({
+          ...session, messages: session.messages.map(prepareMessage),
+        }));
+        const saved = savedSessions.flatMap(session => session.messages.flatMap(m => m.savedCards || []));
+        setCardActionStates(Object.fromEntries(saved.map(key => [key, 'saved' as const])));
         const freshSession: ChatSession = {
           id: `sess_${Date.now()}`,
           title: 'New Conversation',
@@ -708,10 +766,11 @@ export const SupportModal: React.FC<SupportModalProps> = ({
           messages: [defaultGreeting],
         };
 
-        const allSessions = [freshSession, ...savedSessions];
-        setSessions(allSessions);
-        setActiveSessionId(freshSession.id);
-        setMessages([defaultGreeting]);
+        const resume = !startNewChatOnOpen && supportType !== 'auth' && savedSessions.length > 0;
+        const current = resume ? savedSessions[0] : freshSession;
+        setSessions(resume ? savedSessions : [freshSession, ...savedSessions]);
+        setActiveSessionId(current.id);
+        setMessages(current.messages);
         setIsHistoryLoaded(true);
       } catch (err) {
         console.warn('[AI Support] Error loading sessions:', err);
@@ -822,6 +881,8 @@ export const SupportModal: React.FC<SupportModalProps> = ({
   const handleSelectSession = (session: ChatSession) => {
     isNearBottom.current = true;
     setShowScrollToBottom(false);
+    stopSpeech();
+    setInput('');
     setActiveSessionId(session.id);
     setMessages(session.messages && session.messages.length > 0 ? session.messages : [defaultGreeting]);
     setShowHistoryModal(false);
@@ -832,6 +893,9 @@ export const SupportModal: React.FC<SupportModalProps> = ({
   };
 
   const handleNewChat = () => {
+    if (!isHistoryLoaded || request.current) return;
+    stopSpeech();
+    setInput('');
     const newSession: ChatSession = {
       id: `sess_${Date.now()}`,
       title: 'New Conversation',
@@ -874,6 +938,11 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                       },
                     ];
               if (activeSessionId === sessionId) {
+                stopSpeech();
+                setInput('');
+                setAttachedImage(null);
+                setShowEscalate(false);
+                setEscalatedTicket(null);
                 setActiveSessionId(remaining[0].id);
                 setMessages(remaining[0].messages);
               }
@@ -955,6 +1024,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
       const res = await DocumentPicker.getDocumentAsync({
         copyToCacheDirectory: true,
         multiple: false,
+        type: ['image/*', 'application/pdf', 'text/plain'],
       });
       if (!res.canceled && res.assets && res.assets[0]) {
         const asset = res.assets[0];
@@ -965,6 +1035,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
           uri: asset.uri,
           base64: b64,
           mimeType: asset.mimeType || 'application/octet-stream',
+          name: asset.name,
         });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
@@ -1195,174 +1266,75 @@ export const SupportModal: React.FC<SupportModalProps> = ({
 
   // Speak text aloud using Gemini Neural TTS when auto-speak is active
   const speakText = async (textToSpeak: string) => {
-    if (!textToSpeak || !textToSpeak.trim()) return;
+    if (!mounted.current || !readAloud.current || voiceOpen.current || !textToSpeak.trim() || AppState.currentState !== 'active') return;
+    stopSpeech();
+    const controller = new AbortController();
+    speech.current = controller;
     try {
       const res = await apiClient.post('/support/voice/synthesize', {
-        text: textToSpeak,
+        text: textToSpeak.slice(0, 1000),
         voice_name: 'Kore',
         voice_persona: voicePersona,
-      }, { timeout: 6000 });
-      if (res.data?.audio_base64) {
+      }, { timeout: VOICE_SYNTHESIS_TIMEOUT_MS, signal: controller.signal });
+      if (!controller.signal.aborted && res.data?.audio_base64) {
         await voiceService.speakNeural(res.data.audio_base64);
       }
     } catch (err) {
-      console.warn('[AI Support] Speech synthesis skipped:', err);
+      if (!controller.signal.aborted) console.warn('[AI Support] Speech synthesis unavailable');
     }
   };
 
-  // Batch Execution for Multiple Proposed Advisor Transactions
-  const handleConfirmAllProposed = async (msgId: string, txs: ProposedTx[]) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
-    txs.forEach((_, idx) => {
-      setCardActionStates((prev) => ({ ...prev, [`${msgId}_tx_${idx}`]: 'saving' }));
-    });
-    setCardActionStates((prev) => ({ ...prev, [msgId]: 'saving' }));
-
+  // Single and batch actions use the same persistent per-card client ID.
+  const savingCards = useRef(new Set<string>());
+  const confirmCards = async (msg: Message, txs: ProposedTx[], only?: number) => {
+    const pending = txs.map((tx, index) => ({
+      tx, index, key: txs.length === 1 ? msg.id : `${msg.id}_tx_${index}`,
+    })).filter(({ key, index }) => (only === undefined || only === index) &&
+      !msg.savedCards?.includes(key) && cardActionStates[key] !== 'saved' && !savingCards.current.has(key));
+    if (!pending.length || !user || supportType === 'auth') return;
+    const mark = (key: string, value: 'saving' | 'saved' | 'idle') =>
+      setCardActionStates(prev => ({ ...prev, [key]: value }));
+    for (const { key } of pending) {
+      savingCards.current.add(key);
+      mark(key, 'saving');
+    }
+    const saved = new Set<string>();
+    let unresolved = false;
     try {
-      let accList = accounts;
-      if (!accList || accList.length === 0) {
-        const res = await apiClient.get('/accounts/');
-        accList = res.data;
-      }
-      const activeAccs = (accList || []).filter((a: any) => a.is_active !== false);
-
-      let catList = categories;
-      if (!catList || catList.length === 0) {
-        const res = await apiClient.get('/categories/');
-        catList = res.data;
-      }
-
-      let savedCount = 0;
-      for (let idx = 0; idx < txs.length; idx++) {
-        const tx = txs[idx];
-        const cardKey = `${msgId}_tx_${idx}`;
-        let targetAcc = activeAccs.find((a: any) =>
-          tx.wallet_name && (a.name.toLowerCase().includes(tx.wallet_name.toLowerCase()) || tx.wallet_name.toLowerCase().includes(a.name.toLowerCase()))
-        );
-        if (!targetAcc && activeAccs.length > 0) targetAcc = activeAccs[0];
-
-        const txType = tx.transaction_type || 'expense';
-        let targetCat = (catList || []).find((c: any) =>
-          c.category_type === txType &&
-          tx.category_name &&
-          (c.name.toLowerCase().includes(tx.category_name.toLowerCase()) || tx.category_name.toLowerCase().includes(c.name.toLowerCase()))
-        );
-        if (!targetCat) targetCat = (catList || []).find((c: any) => c.category_type === txType);
-
-        if (targetAcc && targetCat) {
-          const txPayload = {
-            account_id: targetAcc.id,
-            category_id: targetCat.id,
-            amount: Number(tx.amount),
-            transaction_type: txType,
-            description: tx.description || tx.category_name || 'Expense',
+      const wallets = accounts || (await apiClient.get('/accounts/')).data;
+      const options = categories || (await apiClient.get('/categories/')).data;
+      for (const { tx, key, index } of pending) {
+        if (!mounted.current || useAuthStore.getState().user?.id !== user.id) break;
+        const match = resolveProposal(tx, wallets, options);
+        const clientId = msg.transactionIds?.[index];
+        if (!match || !clientId) { unresolved = true; continue; }
+        try {
+          await apiClient.post('/transactions/', {
+            ...match, amount: Number(tx.amount), client_id: clientId,
+            description: tx.description || tx.category_name,
             transaction_date: tx.transaction_date || new Date().toISOString().split('T')[0],
-            client_id: uuid.v4().toString(),
-            notes: 'Confirmed via AI Support Multi-Card Advisor',
-          };
-          await apiClient.post('/transactions/', txPayload);
-          setCardActionStates((prev) => ({ ...prev, [cardKey]: 'saved' }));
-          savedCount++;
+            notes: 'Confirmed via AI Support',
+          });
+        } catch (error: any) {
+          if (error?.response?.data?.error?.code !== 'DUPLICATE_CLIENT_ID') throw error;
         }
+        saved.add(key);
+        mark(key, 'saved');
+        setMessages(prev => prev.map(m => m.id === msg.id
+          ? { ...m, savedCards: [...(m.savedCards || []), key] } : m));
       }
-
-      void Promise.allSettled([
-        queryClient.invalidateQueries({ queryKey: ['accounts'] }),
-        queryClient.invalidateQueries({ queryKey: ['transactions'] }),
-        queryClient.invalidateQueries({ queryKey: ['budgets'] }),
-        queryClient.invalidateQueries({ queryKey: ['reports'] }),
-        queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
-      ]);
-      setCardActionStates((prev) => ({ ...prev, [msgId]: 'saved' }));
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-
-      if (autoSpeak) {
-        speakText(`Saved ${savedCount} transactions to your ledger.`).catch(() => {});
+      if (unresolved) Alert.alert('Review transaction', 'Choose the exact wallet and category for the remaining items using the transaction form.');
+      else if (autoSpeak && saved.size) void speakText(`Saved ${saved.size} transaction${saved.size === 1 ? '' : 's'}.`);
+    } catch {
+      if (mounted.current) Alert.alert('Save interrupted', 'Review your ledger. You can retry the remaining items.');
+    } finally {
+      for (const { key } of pending) {
+        savingCards.current.delete(key);
+        if (!saved.has(key)) mark(key, 'idle');
       }
-    } catch (err) {
-      console.warn('[AI Support] Error saving all proposed transactions:', err);
-      Alert.alert('Error', 'Some transactions could not be saved. Please review and try again.');
-    }
-  };
-
-  // 1-Tap Execution for Proposed Advisor Transactions
-  const handleConfirmProposedTransaction = async (msgId: string, tx: ProposedTx) => {
-    setCardActionStates((prev) => ({ ...prev, [msgId]: 'saving' }));
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    try {
-      let accList = accounts;
-      if (!accList || accList.length === 0) {
-        const res = await apiClient.get('/accounts/');
-        accList = res.data;
+      if (saved.size) for (const name of ['accounts', 'transactions', 'budgets', 'reports', 'dashboard']) {
+        void queryClient.invalidateQueries({ queryKey: [name] });
       }
-      const activeAccs = (accList || []).filter((a: any) => a.is_active !== false);
-      let targetAcc = activeAccs.find((a: any) =>
-        tx.wallet_name && (a.name.toLowerCase().includes(tx.wallet_name.toLowerCase()) || tx.wallet_name.toLowerCase().includes(a.name.toLowerCase()))
-      );
-      if (!targetAcc && tx.wallet_name) {
-        const lowerWallet = tx.wallet_name.toLowerCase();
-        if (lowerWallet.includes('momo') || lowerWallet.includes('mobile')) {
-          targetAcc = activeAccs.find((a: any) => a.account_type === 'mobile_money');
-        } else if (lowerWallet.includes('cash')) {
-          targetAcc = activeAccs.find((a: any) => a.account_type === 'cash');
-        } else if (lowerWallet.includes('bank')) {
-          targetAcc = activeAccs.find((a: any) => a.account_type === 'bank');
-        }
-      }
-      if (!targetAcc && activeAccs.length > 0) {
-        targetAcc = activeAccs[0];
-      }
-
-      let catList = categories;
-      if (!catList || catList.length === 0) {
-        const res = await apiClient.get('/categories/');
-        catList = res.data;
-      }
-      const txType = tx.transaction_type || 'expense';
-      let targetCat = (catList || []).find((c: any) =>
-        c.category_type === txType &&
-        tx.category_name &&
-        (c.name.toLowerCase().includes(tx.category_name.toLowerCase()) || tx.category_name.toLowerCase().includes(c.name.toLowerCase()))
-      );
-      if (!targetCat) {
-        targetCat = (catList || []).find((c: any) => c.category_type === txType);
-      }
-
-      if (!targetAcc || !targetCat) {
-        Alert.alert('Unable to Save', 'Could not find an active wallet or category. Please use the Add Expense form.');
-        setCardActionStates((prev) => ({ ...prev, [msgId]: 'idle' }));
-        return;
-      }
-
-      const txPayload = {
-        account_id: targetAcc.id,
-        category_id: targetCat.id,
-        amount: Number(tx.amount),
-        transaction_type: txType,
-        description: tx.description || tx.category_name || 'Expense',
-        transaction_date: tx.transaction_date || new Date().toISOString().split('T')[0],
-        client_id: uuid.v4().toString(),
-        notes: 'Confirmed via AI Support Advisor Card',
-      };
-
-      await apiClient.post('/transactions/', txPayload);
-      void Promise.allSettled([
-        queryClient.invalidateQueries({ queryKey: ['accounts'] }),
-        queryClient.invalidateQueries({ queryKey: ['transactions'] }),
-        queryClient.invalidateQueries({ queryKey: ['budgets'] }),
-        queryClient.invalidateQueries({ queryKey: ['reports'] }),
-        queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
-      ]);
-      setCardActionStates((prev) => ({ ...prev, [msgId]: 'saved' }));
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-
-      if (autoSpeak) {
-        speakText(`Recorded ${formatGHS(tx.amount)} for ${tx.description || tx.category_name} in your ledger.`).catch(() => {});
-      }
-    } catch (err) {
-      console.warn('[AI Support] Error saving proposed transaction:', err);
-      Alert.alert('Error', 'Failed to save transaction to ledger. Please try again.');
-      setCardActionStates((prev) => ({ ...prev, [msgId]: 'idle' }));
     }
   };
 
@@ -1434,10 +1406,13 @@ export const SupportModal: React.FC<SupportModalProps> = ({
     }
   };
 
-  const handleEditInForm = (tx: ProposedTx) => {
+  const handleEditInForm = (tx: ProposedTx, clientId?: string) => {
     onClose();
     if (nav?.navigate) {
       nav.navigate('AddTransaction', {
+        proposalClientId: clientId,
+        initialWalletName: tx.wallet_name,
+        initialDate: tx.transaction_date,
         initialAmount: tx.amount ? String(tx.amount) : '',
         initialType: tx.transaction_type || 'expense',
         initialCategoryName: tx.category_name || '',
@@ -1448,6 +1423,14 @@ export const SupportModal: React.FC<SupportModalProps> = ({
 
   // Retry failed user message
   const handleRetryMessage = (failedMsg: Message) => {
+    if (request.current || !isHistoryLoaded) return;
+    if ((failedMsg.imageUri || failedMsg.image_mime_type) && !failedMsg.image_base64) {
+      setInput(failedMsg.content);
+      Alert.alert('Reattach file', 'Add your attachment again before sending. Files are not saved in chat history.');
+      return;
+    }
+    stopSpeech();
+    request.current = new AbortController();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setMessages((prev) =>
       prev.map((m) => (m.id === failedMsg.id ? { ...m, status: 'sending' } : m))
@@ -1455,6 +1438,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
     const msgIdx = messages.findIndex((m) => m.id === failedMsg.id);
     const historyToSend = msgIdx >= 0 ? messages.slice(0, msgIdx + 1) : messages;
     chatMutation.mutate({
+      signal: request.current.signal,
       chatHistory: historyToSend,
       imageBase64: failedMsg.image_base64,
       imageMimeType: failedMsg.image_mime_type,
@@ -1465,18 +1449,17 @@ export const SupportModal: React.FC<SupportModalProps> = ({
   // Chat Mutation
   const chatMutation = useMutation({
     mutationFn: async (payload: {
+      signal: AbortSignal;
       chatHistory: Message[];
       imageBase64?: string;
       imageMimeType?: string;
       targetMessageId?: string;
     }) => {
       const diagnostics = await buildClientDiagnostics();
-      const apiMessages = payload.chatHistory.map((m) => ({
-        role: m.role,
-        content: m.content,
-        image_base64: m.image_base64,
-        image_mime_type: m.image_mime_type,
-      }));
+      const apiMessages = supportHistory(payload.chatHistory, payload.targetMessageId);
+      if (payload.imageMimeType && apiMessages.length) {
+        Object.assign(apiMessages[apiMessages.length - 1], { image_mime_type: payload.imageMimeType });
+      }
       const response = await apiClient.post('/support/chat', {
         messages: apiMessages,
         support_type: supportType,
@@ -1487,15 +1470,18 @@ export const SupportModal: React.FC<SupportModalProps> = ({
         image_mime_type: payload.imageMimeType,
         language: language,
         voice_persona: voicePersona,
-        auto_pilot: autoPilot,
+        auto_pilot: !!user && supportType !== 'auth' && autoPilot,
         deep_audit: deepAudit,
-      });
+      }, { signal: payload.signal });
+      if (!response.data?.response?.trim()) throw new Error('Empty response');
       return {
         responseText: response.data.response as string,
         targetMessageId: payload.targetMessageId,
       };
     },
-    onSuccess: ({ responseText, targetMessageId }) => {
+    onSettled: () => { request.current = null; },
+    onSuccess: ({ responseText, targetMessageId }, variables) => {
+      if (!mounted.current || variables.signal.aborted) return;
       let workingText = responseText;
       let needsEscalation = false;
 
@@ -1531,19 +1517,19 @@ export const SupportModal: React.FC<SupportModalProps> = ({
 
       setMessages((prev) => {
         const updated = prev.map((m) =>
-          m.id === targetMessageId || (m.role === 'user' && m.status === 'sending')
+          m.id === targetMessageId
             ? { ...m, status: 'sent' as const }
             : m
         );
         return [
           ...updated,
-          {
+          prepareMessage({
             id: `msg_${Date.now()}`,
             role: 'model',
             content: cleanText,
             actions: actions.length > 0 ? actions : undefined,
             status: 'sent',
-          },
+          }),
         ];
       });
       if (needsEscalation && !escalatedTicket) {
@@ -1551,38 +1537,16 @@ export const SupportModal: React.FC<SupportModalProps> = ({
       }
 
       if (autoSpeak && cleanText) {
-        const spoken = cleanText
-          .replace(/\[PROPOSED_TRANSACTION:[\s\S]*?\]/g, '')
-          .replace(/\[AUTONOMOUS_TRANSACTION:[\s\S]*?\]/g, '')
-          .replace(/\[PROPOSED_BUDGET:[\s\S]*?\]/g, '')
-          .replace(/\[ACTION:[^\]]+\]/g, '')
-          .replace(/[*_#`]/g, '')
-          .trim();
+        const spoken = voiceText(cleanText);
         if (spoken) {
           speakText(spoken).catch(() => {});
         }
       }
     },
     onError: (err: any, variables) => {
-      console.warn('[AI Support] Chat error:', err);
-      setMessages((prev) => {
-        const updated = prev.map((m) =>
-          m.id === variables.targetMessageId || (m.role === 'user' && m.status === 'sending')
-            ? { ...m, status: 'failed' as const }
-            : m
-        );
-        return [
-          ...updated,
-          {
-            id: `err_${Date.now()}`,
-            role: 'model',
-            content:
-              'Could not reach the support server. Please check your internet connection or tap Retry above.',
-            actions: ['HEAL_APP'],
-            status: 'sent',
-          },
-        ];
-      });
+      if (!mounted.current || variables.signal.aborted) return;
+      setMessages(prev => prev.map(m => m.id === variables.targetMessageId
+        ? { ...m, status: 'failed' as const } : m));
     },
   });
 
@@ -1633,7 +1597,9 @@ export const SupportModal: React.FC<SupportModalProps> = ({
   });
 
   const handleSend = () => {
-    if ((!input.trim() && !attachedImage) || chatMutation.isPending) return;
+    if ((!input.trim() && !attachedImage) || !isHistoryLoaded || request.current || chatMutation.isPending) return;
+    stopSpeech();
+    request.current = new AbortController();
 
     const textContent =
       input.trim() || 'Please analyze this attached screenshot / receipt and help me resolve or log it.';
@@ -1644,6 +1610,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
       role: 'user',
       content: textContent,
       imageUri: attachedImage?.uri,
+      attachmentName: attachedImage?.name,
       image_base64: attachedImage?.base64,
       image_mime_type: attachedImage?.mimeType,
       status: 'sending',
@@ -1659,6 +1626,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
     setInput('');
     setAttachedImage(null);
     chatMutation.mutate({
+      signal: request.current.signal,
       chatHistory: updatedMessages,
       imageBase64: imgBase64,
       imageMimeType: imgMime,
@@ -1687,6 +1655,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
   };
 
   const openHistory = useCallback(() => {
+    if (request.current) return;
     Keyboard.dismiss();
     setHistorySearch('');
     setShowHistoryModal(true);
@@ -1773,11 +1742,11 @@ export const SupportModal: React.FC<SupportModalProps> = ({
             <View style={chatStyles.header}>
               <TouchableOpacity
                 onPress={openHistory}
-                disabled={chatMutation.isPending}
+                disabled={!isHistoryLoaded || chatMutation.isPending}
                 style={chatStyles.iconButton}
                 accessibilityRole="button"
                 accessibilityLabel="Open chat history"
-                accessibilityState={{ disabled: chatMutation.isPending }}
+                accessibilityState={{ disabled: !isHistoryLoaded || chatMutation.isPending }}
               >
                 <PanelLeft size={22} color={colors.text} strokeWidth={1.7} />
               </TouchableOpacity>
@@ -1800,11 +1769,11 @@ export const SupportModal: React.FC<SupportModalProps> = ({
               </View>
               <TouchableOpacity
                 onPress={handleNewChat}
-                disabled={chatMutation.isPending}
+                disabled={!isHistoryLoaded || chatMutation.isPending}
                 style={chatStyles.iconButton}
                 accessibilityRole="button"
                 accessibilityLabel="Start a new chat"
-                accessibilityState={{ disabled: chatMutation.isPending }}
+                accessibilityState={{ disabled: !isHistoryLoaded || chatMutation.isPending }}
               >
                 <Edit3 size={21} color={colors.text} strokeWidth={1.7} />
               </TouchableOpacity>
@@ -1895,15 +1864,18 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                           style={[chatStyles.userBubble, { backgroundColor: colors.userBubble }]}
                           accessibilityHint="Long press to copy or edit your message"
                         >
-                          {msg.imageUri && (
+                          {msg.imageUri && !msg.image_mime_type?.startsWith('image/') && <Text style={{ color: colors.muted }}>{msg.attachmentName || 'Attached file'}</Text>}
+                          {msg.imageUri && msg.image_mime_type?.startsWith('image/') && (
                             <Image source={{ uri: msg.imageUri }} style={chatStyles.messageImage} resizeMode="cover" accessibilityLabel="Attached image" />
                           )}
                           <Text selectable style={[chatStyles.messageText, { color: colors.text }]}>{msg.content}</Text>
                         </TouchableOpacity>
                         {msg.status === 'failed' && (
-                          <TouchableOpacity onPress={() => handleRetryMessage(msg)} style={chatStyles.retryButton} accessibilityRole="button">
+                          <TouchableOpacity disabled={chatMutation.isPending} onPress={() => handleRetryMessage(msg)} style={chatStyles.retryButton} accessibilityRole="button">
                             <RotateCcw size={14} color={isDark ? '#fca5a5' : '#ba1a1a'} />
-                            <Text style={{ color: isDark ? '#fca5a5' : '#ba1a1a', fontSize: 12 }}>Couldn't send. Tap to retry</Text>
+                            <Text style={{ color: isDark ? '#fca5a5' : '#ba1a1a', fontSize: 12, flexShrink: 1 }}>
+                              {msg.image_mime_type && !msg.image_base64 ? 'Tap to reattach your file' : 'No reply. Check your ledger before retrying. Tap to retry.'}
+                            </Text>
                           </TouchableOpacity>
                         )}
                         {msg.status === 'sending' && <Text style={[chatStyles.deliveryStatus, { color: colors.muted }]}>Sending…</Text>}
@@ -1930,7 +1902,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                                       {proposedTxs.length} Proposed Transactions
                                     </Text>
                                     <TouchableOpacity
-                                      onPress={() => handleConfirmAllProposed(msg.id, proposedTxs)}
+                                      onPress={() => confirmCards(msg, proposedTxs)}
                                       disabled={proposedTxs.some(
                                         (_, idx) => cardActionStates[`${msg.id}_tx_${idx}`] === 'saving'
                                       )}
@@ -1943,7 +1915,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                                       ) : (
                                         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                                           <Check size={14} color="white" style={{ marginRight: 4 }} />
-                                          <Text style={chatStyles.confirmAllBtnText}>Confirm All ({proposedTxs.length})</Text>
+                                          <Text style={chatStyles.confirmAllBtnText}>Confirm ({proposedTxs.filter((_, i) => cardActionStates[`${msg.id}_tx_${i}`] !== 'saved').length})</Text>
                                         </View>
                                       )}
                                     </TouchableOpacity>
@@ -2029,7 +2001,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                                     ) : (
                                       <View style={chatStyles.cardButtonRow}>
                                         <TouchableOpacity
-                                          onPress={() => handleConfirmProposedTransaction(cardKey, ptx)}
+                                          onPress={() => confirmCards(msg, proposedTxs, idx)}
                                           disabled={state === 'saving'}
                                           style={[chatStyles.cardPrimaryBtn, { backgroundColor: colors.accent }]}
                                         >
@@ -2043,7 +2015,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                                           )}
                                         </TouchableOpacity>
                                         <TouchableOpacity
-                                          onPress={() => handleEditInForm(ptx)}
+                                          onPress={() => handleEditInForm(ptx, msg.transactionIds?.[idx])}
                                           disabled={state === 'saving'}
                                           style={[chatStyles.cardSecondaryBtn, { borderColor: colors.border }]}
                                         >
@@ -2474,9 +2446,11 @@ export const SupportModal: React.FC<SupportModalProps> = ({
             <View style={[chatStyles.composer, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               {attachedImage && (
                 <View style={chatStyles.attachmentPreview}>
-                  <Image source={{ uri: attachedImage.uri }} style={chatStyles.attachmentThumbnail} accessibilityLabel="Image ready to send" />
+                  {attachedImage.mimeType.startsWith('image/')
+                    ? <Image source={{ uri: attachedImage.uri }} style={chatStyles.attachmentThumbnail} accessibilityLabel="Image ready to send" />
+                    : <Paperclip size={22} color={colors.accent} />}
                   <View style={{ flex: 1 }}>
-                    <Text style={{ color: colors.text, fontSize: 14, fontWeight: '500' }}>Image attached</Text>
+                    <Text style={{ color: colors.text, fontSize: 14, fontWeight: '500' }}>{attachedImage.name || 'Image attached'}</Text>
                     <Text style={{ color: colors.muted, fontSize: 12, marginTop: 3 }}>Add a message or send to analyse</Text>
                   </View>
                   <TouchableOpacity onPress={() => setAttachedImage(null)} style={chatStyles.iconButton} accessibilityRole="button" accessibilityLabel="Remove attachment">
@@ -2487,13 +2461,13 @@ export const SupportModal: React.FC<SupportModalProps> = ({
               <TextInput
                 ref={textInputRef}
                 style={[chatStyles.input, { color: colors.text }]}
-                placeholder={attachedImage ? 'Ask about this image…' : 'Message CediSmart…'}
+                placeholder={attachedImage ? 'Ask about this attachment…' : 'Message CediSmart…'}
                 placeholderTextColor={colors.muted}
                 value={input}
                 onChangeText={setInput}
                 multiline
                 textAlignVertical="top"
-                editable={!chatMutation.isPending}
+                editable={isHistoryLoaded && !chatMutation.isPending}
                 accessibilityLabel="Message CediSmart AI"
               />
               <View style={chatStyles.composerToolbar}>
@@ -2502,22 +2476,22 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                     Haptics.selectionAsync().catch(() => {});
                     setShowAttachMenu(true);
                   }}
-                  disabled={chatMutation.isPending}
+                  disabled={!isHistoryLoaded || chatMutation.isPending}
                   style={chatStyles.iconButton}
                   accessibilityRole="button"
                   accessibilityLabel="Attachments and chat tools"
-                  accessibilityState={{ disabled: chatMutation.isPending }}
+                  accessibilityState={{ disabled: !isHistoryLoaded || chatMutation.isPending }}
                 >
                   <Plus size={23} color={colors.text} strokeWidth={1.7} />
                 </TouchableOpacity>
                 <View style={{ flex: 1 }} />
                 <TouchableOpacity
-                  onPress={input.trim() || attachedImage ? handleSend : () => setShowVoiceModal(true)}
-                  disabled={chatMutation.isPending}
+                  onPress={input.trim() || attachedImage ? handleSend : () => { stopSpeech(); voiceOpen.current = true; setShowVoiceModal(true); }}
+                  disabled={!isHistoryLoaded || chatMutation.isPending}
                   style={[chatStyles.sendButton, { opacity: chatMutation.isPending ? 0.55 : 1 }]}
                   accessibilityRole="button"
                   accessibilityLabel={chatMutation.isPending ? 'Waiting for response' : input.trim() || attachedImage ? 'Send message' : 'Open voice chat'}
-                  accessibilityState={{ disabled: chatMutation.isPending }}
+                  accessibilityState={{ disabled: !isHistoryLoaded || chatMutation.isPending }}
                 >
                   {chatMutation.isPending ? <ActivityIndicator size="small" color="white" />
                     : input.trim() || attachedImage ? <ArrowUp size={22} color="white" />
@@ -2624,7 +2598,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                       <View style={{ flex: 1, marginRight: 12 }}>
                         <Text style={[chatStyles.toolControlTitle, { color: colors.text }]}>⚡ Auto-Pilot Execution</Text>
                         <Text style={[chatStyles.toolControlDesc, { color: colors.muted }]}>
-                          Directly logs transactions with a 10s instant undo. When OFF, CediSmart prepares confirmation cards.
+                          Save transactions automatically. Turn off to review proposed transactions in chat.
                         </Text>
                       </View>
                     </View>
@@ -2876,12 +2850,23 @@ export const SupportModal: React.FC<SupportModalProps> = ({
         {/* Full-Screen ChatGPT Live Voice Mode sharing the exact same conversation thread */}
         <VoiceSupportModal
           visible={showVoiceModal}
-          onClose={() => setShowVoiceModal(false)}
+          voicePersona={voicePersona}
+          onPersona={handleSelectPersona}
+          language={language}
+          autoPilot={autoPilot}
+          deepAudit={deepAudit}
+          supportType={supportType}
+          onClose={() => { voiceOpen.current = false; setShowVoiceModal(false); }}
           messages={messages}
           onAddMessage={(newMsg) => {
+            if (newMsg.role === 'model') {
+              if (newMsg.content.includes('[ESCALATE_REQUIRED]')) setShowEscalate(true);
+              const { cleanText, actions } = extractActionsAndCleanText(newMsg.content.replace('[ESCALATE_REQUIRED]', ''));
+              newMsg = { ...newMsg, content: cleanText, actions };
+            }
             setMessages((prev) => {
               if (prev.some((m) => m.id === newMsg.id)) return prev;
-              return [...prev, newMsg];
+              return [...prev, prepareMessage(newMsg)];
             });
           }}
           userName={userName}

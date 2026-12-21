@@ -22,7 +22,7 @@ const state = {
   token: localStorage.getItem('access_token') || null,
   refreshToken: localStorage.getItem('refresh_token') || null,
   isMasked: localStorage.getItem('cedismart_mask_balance') === 'true',
-  aiLanguage: 'english',
+  aiLanguage: 'en',
   aiMessages: [],
   user: null,
   avatarUrl: DEFAULT_AVATAR_URL,
@@ -463,6 +463,7 @@ async function fetchUserProfile() {
 }
 
 function logoutUser() {
+  resetSupportChat(true);
   if (state.refreshToken && state.token) {
     rawFetchWithFallback('/auth/logout', {
       method: 'POST',
@@ -597,6 +598,7 @@ function getGreetingTitle() {
 }
 
 function navigateToView(viewName) {
+  if (viewName !== 'parser') stopVoiceReply();
   state.currentView = viewName;
   closeMobileSidebar();
 
@@ -1296,86 +1298,154 @@ function removeAiTypingIndicator() {
   if (el) el.remove();
 }
 
-async function handleAiChatSubmit(e) {
-  if (e) e.preventDefault();
-  const input = document.getElementById('ai-chat-input');
-  let text = (input?.value || '').trim();
-  const hasStaged = Boolean(state.stagedReceipt);
+let chatRequest = null;
+let voiceRequest = null;
+let replyAudio = null;
+let receiptRevision = 0;
 
-  if (!text && !hasStaged) return;
-  if (!text && hasStaged) {
-    text = 'Please scan this receipt and extract the transaction details.';
+function stopVoiceReply() {
+  voiceRequest?.abort();
+  voiceRequest = null;
+  if (replyAudio) {
+    replyAudio.pause();
+    replyAudio.removeAttribute('src');
+    replyAudio = null;
   }
+}
 
-  if (input) input.value = '';
+function setChatBusy(busy) {
+  document.querySelectorAll('#ai-send-btn, .quick-prompt-chip, #ai-receipt-input').forEach(el => {
+    el.disabled = busy;
+  });
+  document.getElementById('ai-chat-form').setAttribute('aria-busy', String(busy));
+}
 
-  const staged = state.stagedReceipt;
+function discardReceipt() {
+  receiptRevision++;
   state.stagedReceipt = null;
-  const previewBar = document.getElementById('ai-receipt-preview-bar');
-  if (previewBar) previewBar.classList.add('hidden');
+  document.getElementById('ai-receipt-preview-bar').classList.add('hidden');
+  document.getElementById('ai-receipt-input').value = '';
+}
 
-  appendAiMessage('user', staged ? `📷 [Receipt Attached: ${staged.name}] ${text}` : text);
-  state.aiMessages.push({ role: 'user', content: text });
+function resetSupportChat(logout = false) {
+  chatRequest?.abort();
+  chatRequest = null;
+  stopVoiceReply();
+  discardReceipt();
+  setChatBusy(false);
+  state.aiMessages = [];
+  document.getElementById('ai-chat-input').value = '';
+  document.getElementById('ai-messages-box').replaceChildren();
+  if (logout) {
+    document.querySelectorAll('.ai-toggle-chip input').forEach(toggle => { toggle.checked = false; });
+    state.aiLanguage = 'en';
+    document.querySelectorAll('#ai-lang-selector .lang-pill').forEach(pill => {
+      pill.classList.toggle('active', pill.dataset.lang === 'en');
+    });
+  }
+  appendAiMessage('assistant', 'How can I help you today?');
+}
 
-  const sendBtn = document.getElementById('ai-send-btn');
-  if (sendBtn) sendBtn.disabled = true;
-  showAiTypingIndicator();
-
+async function speakWebReply(reply) {
+  stopVoiceReply();
+  const controller = new AbortController();
+  voiceRequest = controller;
+  const timeout = setTimeout(() => controller.abort(), 30000);
   try {
-    const autoPilot = document.getElementById('ai-autopilot-toggle')?.checked || false;
-    const deepAudit = document.getElementById('ai-deepaudit-toggle')?.checked || false;
-    const autoSpeak = document.getElementById('ai-autospeak-toggle')?.checked || false;
+    const tts = await apiFetch('/support/voice/synthesize', {
+      method: 'POST', signal: controller.signal,
+      body: JSON.stringify({ text: reply.slice(0, 1000), voice_name: 'Kore' }),
+    });
+    if (voiceRequest !== controller || controller.signal.aborted) return;
+    if (!tts?.audio_base64) throw new Error('Missing audio');
+    const audio = new Audio(`data:${tts.audio_mime_type || 'audio/wav'};base64,${tts.audio_base64}`);
+    replyAudio = audio;
+    audio.onended = () => { if (replyAudio === audio) stopVoiceReply(); };
+    await audio.play();
+  } catch {
+    if (voiceRequest === controller) {
+      stopVoiceReply();
+      showToast('Voice unavailable. Your reply is in chat.', 'error');
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
+async function handleAiChatSubmit(e) {
+  e?.preventDefault();
+  if (chatRequest) return;
+  const input = document.getElementById('ai-chat-input');
+  const staged = state.stagedReceipt;
+  const draft = input.value.trim();
+  if (!draft && !staged) return;
+  const text = draft || 'Please scan this receipt and extract the transaction details.';
+  stopVoiceReply();
+  const controller = new AbortController();
+  chatRequest = controller;
+  const timeout = setTimeout(() => controller.abort(), 60000);
+  const voiceToggle = document.getElementById('ai-autospeak-toggle');
+  const speak = voiceToggle.checked;
+  const history = [...state.aiMessages, { role: 'user', content: text }];
+  input.value = '';
+  discardReceipt();
+  appendAiMessage('user', staged ? `📷 [Receipt Attached: ${staged.name}] ${text}` : text);
+  setChatBusy(true);
+  showAiTypingIndicator();
+  try {
     const payload = {
-      messages: state.aiMessages.slice(-10),
-      support_type: 'financial_advice',
+      messages: history.slice(-10),
+      support_type: 'general',
       user_name: state.user?.full_name || 'Chale',
       phone: state.user?.phone || undefined,
       language: state.aiLanguage,
-      auto_pilot: autoPilot,
-      deep_audit: deepAudit,
+      auto_pilot: document.getElementById('ai-autopilot-toggle').checked,
+      deep_audit: document.getElementById('ai-deepaudit-toggle').checked,
     };
     if (staged) {
       payload.image_base64 = staged.base64;
       payload.image_mime_type = staged.mime || 'image/jpeg';
+      payload.messages[payload.messages.length - 1] = { role: 'user', content: text, image_mime_type: payload.image_mime_type };
     }
-
     const res = await apiFetch('/support/chat', {
-      method: 'POST',
-      body: JSON.stringify(payload),
+      method: 'POST', signal: controller.signal, body: JSON.stringify(payload),
     });
-
+    if (chatRequest !== controller) return;
+    const reply = res?.response?.trim();
+    if (!reply) throw new Error('Empty response');
+    state.aiMessages = [...history, { role: 'model', content: reply }];
     removeAiTypingIndicator();
-    const reply = res?.response || 'I processed your request.';
-    state.aiMessages.push({ role: 'assistant', content: reply });
-    appendAiMessage('assistant', reply);
-
-    // Refresh app data in case AI logged a transaction or updated a budget
-    await loadAppData();
-
-    if (autoSpeak && reply) {
-      try {
-        const ttsRes = await apiFetch('/support/voice/synthesize', {
-          method: 'POST',
-          body: JSON.stringify({
-            text: reply.slice(0, 450),
-            voice_name: 'Kore',
-          }),
-        });
-        if (ttsRes?.audio_base64) {
-          const mime = ttsRes.audio_mime_type || 'audio/wav';
-          const audio = new Audio(`data:${mime};base64,${ttsRes.audio_base64}`);
-          audio.play().catch(() => {});
-        }
-      } catch (ttsErr) {
-        console.warn('TTS playback skipped:', ttsErr);
-      }
+    const readable = reply.replace(/\[(?:ACTION:[^\]]+|ESCALATE_REQUIRED)\]/g, '')
+      .replace(/\[(PROPOSED_TRANSACTION|AUTONOMOUS_TRANSACTION|PROPOSED_BUDGET):\s*(\{[\s\S]*?\})\]/g, (_, kind, raw) => {
+        try {
+          const item = JSON.parse(raw);
+          const label = kind === 'PROPOSED_BUDGET' ? 'Suggested budget' :
+            kind === 'AUTONOMOUS_TRANSACTION' ? 'Transaction' : 'Suggested transaction';
+          const amount = Number(item.monthly_limit ?? item.amount);
+          if (!Number.isFinite(amount)) return '';
+          return '\n' + [label, 'GHS ' + amount.toFixed(2), item.category_name, item.wallet_name].filter(Boolean).join(' · ');
+        } catch { return ''; }
+      }).trim()
+      || 'Review the details in CediSmart on your phone.';
+    appendAiMessage('assistant', readable);
+    void loadAppData().catch(() => {});
+    if (speak && voiceToggle.checked && !document.hidden && state.currentView === 'parser' &&
+        document.getElementById('support-panel-chat').offsetWidth) void speakWebReply(readable);
+  } catch {
+    if (chatRequest !== controller) return;
+    if (!input.value) input.value = draft;
+    if (staged) {
+      state.stagedReceipt = staged;
+      document.getElementById('ai-receipt-preview-bar').classList.remove('hidden');
     }
-  } catch (err) {
-    removeAiTypingIndicator();
-    appendAiMessage('assistant', `Sorry Chale, ${err.message}`);
+    appendAiMessage('assistant', 'No reply received. Check your connection and ledger before retrying.');
   } finally {
-    if (sendBtn) sendBtn.disabled = false;
+    clearTimeout(timeout);
+    if (chatRequest === controller) {
+      chatRequest = null;
+      removeAiTypingIndicator();
+      setChatBusy(false);
+    }
   }
 }
 
@@ -1968,14 +2038,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   document.getElementById('qa-import-sms')?.addEventListener('click', () => {
     navigateToView('parser');
+    document.querySelector('[data-support-tab="parser"]').click();
     setTimeout(() => document.getElementById('parser-sms-input')?.focus(), 150);
   });
   document.getElementById('qa-open-support')?.addEventListener('click', () => {
     navigateToView('parser');
+    document.querySelector('[data-support-tab="chat"]').click();
     setTimeout(() => document.getElementById('ai-chat-input')?.focus(), 150);
   });
   document.getElementById('qa-open-aicfo')?.addEventListener('click', () => {
     navigateToView('parser');
+    document.querySelector('[data-support-tab="chat"]').click();
     setTimeout(() => document.getElementById('ai-chat-input')?.focus(), 150);
   });
   document.getElementById('qa-open-accounts')?.addEventListener('click', () => navigateToView('accounts'));
@@ -2132,6 +2205,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   supportTabs.forEach((pill) => {
     pill.addEventListener('click', () => {
       const tabKey = pill.getAttribute('data-support-tab');
+      if (tabKey !== 'chat') stopVoiceReply();
       supportTabs.forEach((p) => p.classList.remove('active'));
       pill.classList.add('active');
 
@@ -2156,23 +2230,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Support Chat Form Submit
   document.getElementById('ai-chat-form')?.addEventListener('submit', (e) => handleAiChatSubmit(e));
 
+  document.getElementById('ai-autospeak-toggle')?.addEventListener('change', stopVoiceReply);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stopVoiceReply(); });
+
   // Clear Chat History
   document.getElementById('clear-ai-chat-btn')?.addEventListener('click', () => {
     if (!confirm('Clear chat conversation with Support?')) return;
-    state.aiMessages = [];
-    const box = document.getElementById('ai-messages-box');
-    if (box) {
-      box.innerHTML = `
-        <div class="ai-msg assistant">
-          <div class="ai-msg-avatar">🎧</div>
-          <div class="ai-msg-content">
-            <div class="ai-msg-bubble">
-              Chat history cleared. How can I assist you with your ledger today?
-            </div>
-          </div>
-        </div>
-      `;
-    }
+    resetSupportChat();
     showToast('Support chat cleared.');
   });
 
@@ -2181,7 +2245,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     chip.addEventListener('click', () => {
       const prompt = chip.getAttribute('data-prompt');
       const input = document.getElementById('ai-chat-input');
-      if (input && prompt) {
+      if (input && prompt && !chatRequest) {
         input.value = prompt;
         handleAiChatSubmit();
       }
@@ -2192,8 +2256,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('ai-receipt-input')?.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const revision = ++receiptRevision;
     const reader = new FileReader();
     reader.onload = () => {
+      if (revision !== receiptRevision) return;
       const result = String(reader.result || '');
       const base64 = result.includes(',') ? result.split(',')[1] : result;
       state.stagedReceipt = {
@@ -2210,13 +2276,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     reader.readAsDataURL(file);
   });
 
-  document.getElementById('clear-receipt-btn')?.addEventListener('click', () => {
-    state.stagedReceipt = null;
-    const previewBar = document.getElementById('ai-receipt-preview-bar');
-    if (previewBar) previewBar.classList.add('hidden');
-    const input = document.getElementById('ai-receipt-input');
-    if (input) input.value = '';
-  });
+  document.getElementById('clear-receipt-btn')?.addEventListener('click', discardReceipt);
 
   // Realistic Ghanaian SMS Alert Samples
   const SMS_SAMPLES = {
@@ -2254,7 +2314,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     pill.addEventListener('click', () => {
       document.querySelectorAll('#ai-lang-selector .lang-pill').forEach((p) => p.classList.remove('active'));
       pill.classList.add('active');
-      state.aiLanguage = pill.getAttribute('data-lang') || 'english';
+      state.aiLanguage = pill.getAttribute('data-lang') || 'en';
       showToast(`Language set to ${pill.textContent.trim()}`);
     });
   });

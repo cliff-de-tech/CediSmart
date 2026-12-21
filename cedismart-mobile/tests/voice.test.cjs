@@ -159,3 +159,47 @@ test('room noise does not prevent automatic submission after speech', () => {
   for (let t = 2300; t <= 3400; t += 100) sent ||= detector.update(t, -45).shouldSend;
   assert.equal(sent, true, 'speech must send when the user pauses, even though the room is not silent');
 });
+
+const { supportHistory, voiceText, voiceProposal, resolveProposal, restoreSessions } =
+  loadTS('src/services/supportUi.ts');
+
+test('chat resumes the latest nonempty session with interrupted sends available for retry', () => {
+  const messages = [{ id: 'one', role: 'user', status: 'sending', content: 'Where is my wallet?' }];
+  const sessions = restoreSessions([
+    { updatedAt: 100, messages: [] }, { updatedAt: 1, messages },
+    { updatedAt: 5, messages },
+  ]);
+  assert.equal(sessions.length, 2);
+  assert.equal(sessions[0].updatedAt, 5);
+  assert.equal(sessions[0].messages[0].status, 'failed');
+  assert.equal(messages[0].status, 'sending');
+});
+
+test('support retries omit UI messages, older failures, and previous attachment data', () => {
+  const history = supportHistory([
+    { id: 'default_greeting', role: 'model', content: 'Hi' },
+    { id: 'old', role: 'user', content: 'My receipt', image_base64: 'private' },
+    { id: 'reply', role: 'model', content: 'Thanks' },
+    { id: 'skip', role: 'user', content: 'Previous', status: 'failed' },
+    { id: 'err_123', role: 'model', content: 'Connection error' },
+    { id: 'retry', role: 'user', content: 'Retry', status: 'failed' },
+  ], 'retry');
+  assert.equal(JSON.stringify(history), JSON.stringify([
+    { role: 'user', content: 'My receipt' }, { role: 'model', content: 'Thanks' },
+    { role: 'user', content: 'Retry' },
+  ]));
+  assert.equal(voiceText('**Review** [PROPOSED_TRANSACTION: {"amount":25}] [ACTION:NAV_TRANSACTIONS]'), 'Review');
+});
+
+test('voice proposals preserve income, and ambiguous wallets or categories require review', () => {
+  const tx = voiceProposal({ amount: '25', type: 'income', account_type: 'mobile_money', category: 'Salary' });
+  const wallets = [{ id: 'cash', name: 'Cash', account_type: 'cash' },
+    { id: 'one', name: 'MTN', account_type: 'mobile_money' }];
+  const categories = [{ id: 'salary', name: 'Salary', category_type: 'income' }];
+  assert.equal(tx.transaction_type, 'income');
+  assert.equal(resolveProposal(tx, wallets, categories).account_id, 'one');
+  assert.equal(resolveProposal(tx, [...wallets, { id: 'two', name: 'Telecel', account_type: 'mobile_money' }], categories), null);
+  assert.equal(resolveProposal(tx, wallets, [{ name: 'Transport', category_type: 'income' }]), null);
+  assert.equal(voiceProposal({ amount: '-1', type: 'income', category: 'Salary' }), null);
+  assert.equal(voiceProposal({ amount: '25', type: 'unknown', category: 'Salary' }), null);
+});

@@ -3105,3 +3105,33 @@ body.light-theme .amount-chip-btn {
   }
 }
 
+
+/* Only split the support workspace when Split View is explicitly enabled. */
+.parser-layout:not(.split-view) { grid-template-columns: minmax(0, 1fr); }
+.support-tab-content, .ai-msg-content, .ai-chat-input-bar input, .receipt-preview-info { min-width: 0; }
+.ai-msg-bubble, .receipt-filename { overflow-wrap: anywhere; }
+.ai-chat-input-bar, .ai-receipt-preview-bar { flex-shrink: 0; }
+.ai-chat-input-bar input:focus-visible { outline: 2px solid var(--color-primary); }
+.ai-chat-input-bar button, .receipt-upload-btn { min-height: 42px; }
+.quick-prompt-chip:disabled { opacity: 0.55; cursor: wait; }
+@media (max-width: 510px) {
+  .support-tab-group { width: 100%; border-radius: 18px; }
+  .support-subnav-pill {
+    flex: 1;
+    justify-content: center;
+    white-space: normal;
+    padding: 6px 3px;
+    font-size: 0.74rem;
+    min-height: 44px;
+    border-radius: 14px;
+  }
+  .support-subnav-pill .pill-icon, .support-status-text { display: none; }
+  .support-chat-header { padding: 10px 12px; gap: 8px; }
+  .support-header-actions { width: 100%; justify-content: space-between; }
+  .ai-chat-panel { height: clamp(510px, 74dvh, 680px); }
+  .ai-controls-strip, .ai-chat-input-bar, .ai-receipt-preview-bar { gap: 8px; padding: 10px; }
+  .ai-chat-input-bar input[type="text"] { font-size: 16px; padding: 10px; }
+  .ai-chat-input-bar #ai-send-btn { min-width: 44px; padding: 10px; }
+  #ai-send-btn span { display: none; }
+  .ai-messages-box { padding: 12px; }
+}

@@ -8,7 +8,6 @@ import {
   TouchableOpacity,
   TouchableWithoutFeedback,
   StyleSheet,
-  Dimensions,
   ScrollView,
   ScrollViewInstance,
   Platform,
@@ -61,12 +60,10 @@ import { useThemeStore } from '../../stores/themeStore';
 import { useAuthStore } from '../../stores/authStore';
 import apiClient from '../../api/client';
 import { formatGHS } from '../../utils/currency';
-import { Message } from '../shared/SupportModal';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { voiceText, voiceProposal, supportHistory, resolveProposal } from '../../services/supportUi';
+import type { Message } from '../shared/SupportModal';
 import uuid from 'react-native-uuid';
 import {
-  PRECACHED_BRIDGES,
-  VoiceBridgeType,
   getPrecachedBridge,
 } from '../../assets/audio/precachedBridges';
 
@@ -96,6 +93,12 @@ export interface VoiceSupportModalProps {
   visible: boolean;
   onClose: () => void;
   messages: Message[];
+  voicePersona: VoicePersona;
+  onPersona: (persona: VoicePersona) => void;
+  language: 'en' | 'twi' | 'pidgin';
+  autoPilot: boolean;
+  deepAudit: boolean;
+  supportType: 'general' | 'auth';
   onAddMessage: (msg: Message) => void;
   userName?: string;
   phone?: string;
@@ -103,12 +106,11 @@ export interface VoiceSupportModalProps {
   navigation?: any;
 }
 
-const { width } = Dimensions.get('window');
-
 export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   visible,
   onClose,
   messages,
+  voicePersona, onPersona, language, autoPilot, deepAudit, supportType,
   onAddMessage,
   userName,
   phone,
@@ -154,52 +156,17 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   // In-Voice Typing States (allows typing inside voice mode without closing)
   const [isTypingInVoice, setIsTypingInVoice] = useState(false);
   const [voiceInputText, setVoiceInputText] = useState('');
+  const [availableHeight, setAvailableHeight] = useState(0);
+  const [pendingText, setPendingText] = useState('');
+  const shortComposer = isTypingInVoice && availableHeight > 0 && availableHeight < 300;
 
-  // CFO Intelligence, Dialect & Voice Persona Preferences
-  const [language, setLanguage] = useState<'en' | 'pidgin' | 'twi'>('en');
-  const [voicePersona, setVoicePersona] = useState<VoicePersona>('akosua');
-  const [autoPilot, setAutoPilot] = useState<boolean>(false);
-  const [deepAudit, setDeepAudit] = useState<boolean>(false);
-
-  useEffect(() => {
-    if (!visible) return;
-    const loadPreferences = async () => {
-      try {
-        const [savedLang, savedAutoPilot, savedDeepAudit, savedVoicePersona] = await Promise.all([
-          AsyncStorage.getItem('cedismart_ai_language'),
-          AsyncStorage.getItem('cedismart_ai_autopilot'),
-          AsyncStorage.getItem('cedismart_ai_deep_audit'),
-          AsyncStorage.getItem('cedismart_voice_persona'),
-        ]);
-        if (savedLang === 'en' || savedLang === 'pidgin' || savedLang === 'twi') {
-          setLanguage(savedLang);
-        }
-        if (
-          savedVoicePersona === 'akosua' ||
-          savedVoicePersona === 'kwame' ||
-          savedVoicePersona === 'esi'
-        ) {
-          setVoicePersona(savedVoicePersona);
-        }
-        if (savedAutoPilot !== null) setAutoPilot(savedAutoPilot === 'true');
-        if (savedDeepAudit !== null) setDeepAudit(savedDeepAudit === 'true');
-      } catch {}
-    };
-    void loadPreferences();
-  }, [visible]);
-
-  const handleCycleVoicePersona = async () => {
-    const nextPersona: VoicePersona =
-      voicePersona === 'akosua' ? 'kwame' : voicePersona === 'kwame' ? 'esi' : 'akosua';
-    setVoicePersona(nextPersona);
-    Haptics.selectionAsync().catch(() => {});
-    try {
-      await AsyncStorage.setItem('cedismart_voice_persona', nextPersona);
-    } catch {}
-  };
+  const light = theme !== 'dark';
+  const controlInk = light ? '#17452c' : '#e1e3e0';
+  const lightControl = light ? { backgroundColor: '#ffffff', borderColor: '#bdcdbf' } : undefined;
 
   // Attachment Handlers for ChatGPT-style '+' Menu inside Voice Mode
   const handleLaunchCamera = async () => {
+    enterTyping();
     setShowAttachMenu(false);
     Haptics.selectionAsync().catch(() => {});
     try {
@@ -214,7 +181,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         quality: 0.65,
         base64: true,
       });
-      if (!res.canceled && res.assets[0]?.base64) {
+      if (activeRef.current && !res.canceled && res.assets[0]?.base64) {
         setAttachedImage({
           uri: res.assets[0].uri,
           base64: res.assets[0].base64,
@@ -231,6 +198,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   };
 
   const handlePickPhotos = async () => {
+    enterTyping();
     setShowAttachMenu(false);
     Haptics.selectionAsync().catch(() => {});
     try {
@@ -245,7 +213,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         quality: 0.65,
         base64: true,
       });
-      if (!res.canceled && res.assets[0]?.base64) {
+      if (activeRef.current && !res.canceled && res.assets[0]?.base64) {
         setAttachedImage({
           uri: res.assets[0].uri,
           base64: res.assets[0].base64,
@@ -262,6 +230,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   };
 
   const handlePickDocument = async () => {
+    enterTyping();
     setShowAttachMenu(false);
     Haptics.selectionAsync().catch(() => {});
     try {
@@ -269,7 +238,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         type: ['image/*', 'application/pdf', 'text/plain'],
         copyToCacheDirectory: true,
       });
-      if (!res.canceled && res.assets && res.assets[0]) {
+      if (activeRef.current && !res.canceled && res.assets && res.assets[0]) {
         const file = res.assets[0];
         const b64 = await FileSystem.readAsStringAsync(file.uri, {
           encoding: FileSystem.EncodingType.Base64,
@@ -315,25 +284,26 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   voiceStateRef.current = voiceState;
 
   const isCurrentTurn = (turn: number) => activeRef.current && turnRef.current === turn;
-  const canListen = () => activeRef.current && !mutedRef.current && !typingRef.current && !isProcessingRef.current;
+  const foregroundRef = useRef(AppState.currentState !== 'background');
+  const canListen = () => activeRef.current && foregroundRef.current && !mutedRef.current && !typingRef.current && !isProcessingRef.current;
 
   // Fetch accounts & categories for intelligent ledger actions
   const { data: accounts } = useQuery<any[]>({
-    queryKey: ['accounts'],
+    queryKey: ['accounts', user?.id],
     queryFn: async () => {
       const res = await apiClient.get('/accounts/');
       return res.data;
     },
-    enabled: visible,
+    enabled: visible && !!user && supportType !== 'auth',
   });
 
   const { data: categories } = useQuery<any[]>({
-    queryKey: ['categories'],
+    queryKey: ['categories', user?.id],
     queryFn: async () => {
       const res = await apiClient.get('/categories/');
       return res.data;
     },
-    enabled: visible,
+    enabled: visible && !!user && supportType !== 'auth',
   });
 
   const stopMicrophone = () => {
@@ -443,6 +413,14 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   useEffect(() => {
     if (!visible) return;
     activeRef.current = true;
+    foregroundRef.current = AppState.currentState !== 'background';
+    setPendingText('');
+    microphonePermissionRef.current = false;
+    setPermissionDenied(false);
+    setVoiceInputText('');
+    setAttachedImage(null);
+    setShowAttachMenu(false);
+    setShowVoiceSubmenu(false);
     mutedRef.current = false;
     typingRef.current = false;
     isProcessingRef.current = false;
@@ -463,10 +441,14 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   // Do not leave a microphone or a delayed response running when the app is backgrounded.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
+      foregroundRef.current = state === 'active';
       if (isRequestingPermissionRef.current) return;
       if (state === 'background' && activeRef.current) {
-        // App went to background: pause capture to conserve battery and privacy
-        // Note: Do NOT permanently set isMuted=true so the user's toggle state is preserved!
+        microphonePermissionRef.current = false;
+        setDynamicStatus(null);
+        setStreamingAiText('');
+        setPendingText('');
+        setAudioLevel(0);
         ++turnRef.current;
         requestRef.current?.abort();
         isProcessingRef.current = false;
@@ -483,19 +465,22 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
 
   // Typing/attachments and microphone capture are mutually exclusive.
   useEffect(() => {
+    if (!visible) return;
     if (isTypingInVoice || showAttachMenu) {
+      if (voiceStateRef.current === 'listening') setVoiceState('idle');
       typingRef.current = true;
       void stopMicrophone();
     } else {
       typingRef.current = false;
       void startListeningLoop();
     }
-  }, [isTypingInVoice, showAttachMenu]);
+  }, [isTypingInVoice, showAttachMenu, visible]);
 
   // Process real PCM samples directly: React renders cannot consume microphone levels.
   const handleMicrophoneBuffer = (buffer: AudioStreamBuffer) => {
     if (!captureActiveRef.current || !canListen()) return;
     lastBufferAtRef.current = Date.now();
+    microphoneRestartsRef.current = 0;
     try {
       const detection = captureRef.current.append(buffer);
       setAudioLevel(detection.level);
@@ -528,6 +513,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
           void startListeningLoop();
         } else {
           setVoiceState('idle');
+          setVoiceError('The microphone stopped responding. Retry or type your message.');
         }
       });
     }, 2000);
@@ -538,7 +524,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     const startedAt = Date.now();
     try {
       const response = await apiClient.post('/support/voice/synthesize', {
-        text: reply,
+        text: voiceText(reply).slice(0, 1000),
         voice_name: 'Kore',
         voice_persona: voicePersona,
       }, { timeout: VOICE_SYNTHESIS_TIMEOUT_MS, signal });
@@ -642,6 +628,8 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     requestRef.current = controller;
     setVoiceError(null);
     retryReplyRef.current = null;
+    setStreamingAiText('');
+    setActionToast(null);
     const requestStartedAt = Date.now();
 
     setVoiceState('thinking');
@@ -666,10 +654,10 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         phone: phone || 'Anonymous',
         initial_context: initialContext,
         synthesize_audio: true,
-        messages: messagesRef.current.slice(-12).map(({ role, content }) => ({ role, content })),
+        messages: supportHistory(messagesRef.current),
         language,
         voice_persona: voicePersona,
-        auto_pilot: autoPilot,
+        auto_pilot: !!user && supportType !== 'auth' && autoPilot,
         deep_audit: deepAudit,
       }, { signal: controller.signal, timeout: VOICE_RECOGNITION_TIMEOUT_MS });
       if (!isCurrentTurn(turn)) return;
@@ -714,8 +702,21 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         onAddMessage(userMsg);
       }
 
-      // Execute detected voice action with parallel verbal bridge playback
-      if (action && action.type === 'create_transaction' && action.payload) {
+      // Keep proposed actions in chat for review unless Auto-Pilot is explicitly on.
+      let card = '';
+      if (supportType === 'auth' && action?.type && action.type !== 'general_reply') {
+        reply = 'Sign in before checking or changing your financial records.';
+        neuralAudioB64 = null;
+      } else if (action?.type === 'create_transaction' && (!autoPilot || !user)) {
+        const proposal = voiceProposal(action.payload);
+        if (proposal) {
+          card = `\n[PROPOSED_TRANSACTION: ${JSON.stringify(proposal)}]`;
+          reply = `Review the ${formatGHS(proposal.amount)} ${proposal.transaction_type} in chat before saving.`;
+        } else {
+          reply = 'Please include the amount, wallet and category. Nothing was saved.';
+        }
+        neuralAudioB64 = null;
+      } else if (action?.type === 'create_transaction' && action.payload) {
         setDynamicStatus('Recording expense…');
         const bridge = neuralAudioB64
           ? { text: reply, base64: neuralAudioB64 }
@@ -740,7 +741,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
           setActionToast(null);
           try {
             const latestAccounts = await queryClient.fetchQuery<any[]>({
-              queryKey: ['accounts'],
+              queryKey: ['accounts', user?.id],
               queryFn: async () => {
                 const accountResponse = await apiClient.get('/accounts/');
                 return accountResponse.data;
@@ -866,7 +867,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       const aiMsg: Message = {
         id: 'ai-' + Date.now(),
         role: 'model',
-        content: reply,
+        content: reply + card,
         status: 'sent',
         actions: [],
       };
@@ -900,7 +901,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
    */
   const handleSendTypedInVoice = async () => {
     const text = voiceInputText.trim() || (attachedImage ? 'Please help me with this attachment.' : '');
-    if (!text || isProcessingRef.current) return;
+    if (!text || !activeRef.current || isProcessingRef.current) return;
 
     isProcessingRef.current = true;
     const turn = ++turnRef.current;
@@ -927,31 +928,39 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       content: currentAttachment ? `[Attached: ${currentAttachment.name || 'File'}]\n${text}` : text,
       status: 'sent',
       actions: [],
-      image_base64: currentAttachment?.base64,
+      imageUri: currentAttachment?.uri,
+      attachmentName: currentAttachment?.name,
+      image_mime_type: currentAttachment?.mimeType,
     };
-    onAddMessage(userMsg);
+    setPendingText(userMsg.content);
     setVoiceState('thinking');
 
     try {
       // 2. Query chat response
       const cleanName = (userName || '').replace(/^(mr|mrs|ms|dr|rev|prof)\.?\s+/i, '').trim().split(' ')[0];
       const chatPayload: any = {
-        messages: [...messagesRef.current.slice(-12).map(({ role, content }) => ({ role, content })), { role: 'user', content: `[VOICE_MODE: Speak concisely in 1-2 short sentences] ${text}` }],
+        messages: [...supportHistory(messagesRef.current), { role: 'user', content: `[VOICE_MODE: Speak concisely in 1-2 short sentences] ${text}` }],
         phone: phone || 'Anonymous',
         user_name: cleanName || userName,
-        support_type: 'general',
+        support_type: supportType,
+        voice_persona: voicePersona,
         language: language,
-        auto_pilot: autoPilot,
+        auto_pilot: !!user && supportType !== 'auth' && autoPilot,
         deep_audit: deepAudit,
       };
       if (currentAttachment) {
         chatPayload.image_base64 = currentAttachment.base64;
         chatPayload.image_mime_type = currentAttachment.mimeType;
+        chatPayload.messages[chatPayload.messages.length - 1].image_mime_type = currentAttachment.mimeType;
       }
+
       const chatRes = await apiClient.post('/support/chat', chatPayload, { signal: controller.signal });
       if (!isCurrentTurn(turn)) return;
 
-      const reply = chatRes.data?.response || "I'm listening, go ahead.";
+      const reply = chatRes.data?.response?.trim();
+      if (!reply) throw new Error('Empty chat reply');
+      setPendingText('');
+      onAddMessage(userMsg);
 
       // 4. Add AI response to shared conversation thread
       const aiMsg: Message = {
@@ -962,15 +971,17 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         actions: [],
       };
       onAddMessage(aiMsg);
+      const spoken = voiceText(reply) || 'Review the details in chat.';
       setDynamicStatus('Getting voice ready…');
-      const neuralAudioB64 = await synthesizeReply(reply, controller.signal);
+      const neuralAudioB64 = await synthesizeReply(spoken, controller.signal);
       if (!isCurrentTurn(turn)) return;
-      await playResponse(reply, neuralAudioB64, turn);
+      await playResponse(spoken, neuralAudioB64, turn);
     } catch {
       if (!isCurrentTurn(turn) || controller.signal.aborted) return;
       isProcessingRef.current = false;
       setDynamicStatus(null);
       setVoiceState('idle');
+      setPendingText('');
       setVoiceInputText(text);
       setAttachedImage(currentAttachment);
       typingRef.current = true;
@@ -984,56 +995,17 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
    */
   const handleExecuteVoiceTransaction = async (payload: any, turn: number): Promise<string> => {
     try {
-      const numericAmount = typeof payload.amount === 'number' ? payload.amount : parseFloat(payload.amount);
-      if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
-        return 'What amount would you like me to record? Please say the amount in cedis.';
-      }
-
-      // Ensure accounts are loaded
-      let accList = accounts;
-      if (!accList || accList.length === 0) {
-        try {
-          const res = await apiClient.get('/accounts/');
-          accList = res.data;
-        } catch {}
-      }
-
+      const proposal = voiceProposal(payload);
+      if (!proposal) return 'Please include the amount and category. Nothing was saved.';
+      const numericAmount = proposal.amount;
+      const wallets = accounts || (await apiClient.get('/accounts/')).data;
+      const options = categories || (await apiClient.get('/categories/')).data;
       if (!isCurrentTurn(turn)) return '';
-      const matchingAccounts = (accList || []).filter((account: any) => account.is_active !== false && account.account_type === payload.account_type);
-      if (matchingAccounts.length !== 1) {
-        return 'I need one specific wallet to record this. Please use the expense form to choose your wallet.';
+      const match = resolveProposal(proposal, wallets, options);
+      if (!match || !proposal.wallet_name) {
+        return 'I need a specific wallet and category. Nothing was saved. Please use the transaction form.';
       }
-      const targetAccountId = matchingAccounts[0].id;
-
-      // Ensure categories are loaded
-      let catList = categories;
-      if (!catList || catList.length === 0) {
-        try {
-          const res = await apiClient.get('/categories/');
-          catList = res.data;
-        } catch {}
-      }
-
-      if (!isCurrentTurn(turn)) return '';
-      let targetCategoryId: string | undefined;
-      if (catList && catList.length > 0) {
-        const payloadCat = (payload.category || '').toLowerCase();
-        const matchedCategories = catList.filter((c: any) => {
-          const cName = (c.name || '').toLowerCase();
-          return !!payloadCat && !!cName && (cName === payloadCat || cName.includes(payloadCat) || payloadCat.includes(cName));
-        });
-        if (matchedCategories.length === 1) targetCategoryId = matchedCategories[0].id;
-      }
-
-      if (!targetAccountId || !targetCategoryId) {
-        console.warn('[VoiceSupport] Missing targetAccountId or targetCategoryId:', { targetAccountId, targetCategoryId });
-        setActionToast({
-          title: 'Could not record expense',
-          description: 'No active wallet or category found.',
-        });
-        return 'I could not identify the wallet or category. Please use the expense form to choose them.';
-      }
-
+      const { account_id: targetAccountId, category_id: targetCategoryId } = match;
       const txDateStr = new Date().toISOString().split('T')[0];
       const txType = payload.type === 'income' ? 'income' : 'expense';
       const txDesc = (payload.description || payload.category || 'Voice expense').trim();
@@ -1084,6 +1056,10 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     requestRef.current = null;
     isProcessingRef.current = false;
     setDynamicStatus(null);
+    setStreamingAiText('');
+    retryAudioRef.current = null;
+    retryReplyRef.current = null;
+    setPendingText('');
     setInterruptedTrigger((prev) => prev + 1);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
     await voiceService.stop();
@@ -1125,14 +1101,29 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   };
 
   const enterTyping = () => {
+    setVoiceError(null);
+    setPermissionDenied(false);
     typingRef.current = true;
     setIsTypingInVoice(true);
     setIsCompactView(true);
+    retryAudioRef.current = null;
+    retryReplyRef.current = null;
     void stopMicrophone();
     if (isProcessingRef.current) void interruptResponse();
   };
 
+  const cancelTyping = () => {
+    setVoiceError(null);
+    setVoiceInputText('');
+    setAttachedImage(null);
+    setIsTypingInVoice(false);
+  };
+  const retryLabel = retryReplyRef.current ? 'Retry voice' : retryAudioRef.current
+    ? 'Retry audio' : permissionDenied ? 'Settings' : isTypingInVoice ? 'Retry send' : 'Retry mic';
+  const orbLabel = voiceState === 'speaking' ? 'Interrupt response' : voiceState === 'thinking'
+    ? 'Cancel response' : isMuted ? 'Microphone muted' : voiceState === 'listening' ? 'Listening' : 'Start listening';
   const statusLabel = voiceError ? 'Voice paused'
+    : showAttachMenu ? 'Microphone paused'
     : isTypingInVoice ? 'Type your message'
     : voiceState === 'speaking' ? 'Speaking · tap the orb to interrupt'
     : dynamicStatus ? `${dynamicStatus} · tap to cancel`
@@ -1146,50 +1137,68 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       visible={visible}
       animationType="fade"
       transparent={false}
-      onRequestClose={handleClose}
+      onRequestClose={() => {
+        if (showVoiceSubmenu) setShowVoiceSubmenu(false);
+        else if (showAttachMenu) setShowAttachMenu(false);
+        else if (isTypingInVoice) cancelTyping();
+        else handleClose();
+      }}
     >
-      {/* Pure, immersive OpenAI ChatGPT Voice background */}
-      <View style={[styles.container, { backgroundColor: theme === 'dark' ? '#080a08' : '#f5f8f5' }]}>
-        <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
-          <View style={[styles.topBar, { paddingTop: Math.max(insets.top, Platform.OS === 'ios' ? 44 : 20) + 8 }]}>
+      {/* Measure the whole modal before autoFocus. Padding uses only the keyboard overlap
+          left after Android resizes the window. The transcript yields space to the composer. */}
+      <KeyboardAvoidingView
+        behavior="padding"
+        keyboardVerticalOffset={0}
+        style={[styles.container, { backgroundColor: theme === 'dark' ? '#080a08' : '#f5f8f5' }]}
+      >
+        <SafeAreaView edges={['left', 'right']} style={styles.safeArea}
+          onLayout={event => setAvailableHeight(event.nativeEvent.layout.height)}>
+          {!shortComposer && <View style={[styles.topBar, { paddingTop: Math.max(insets.top, Platform.OS === 'ios' ? 44 : 20) + 8 }]}>
             <View style={{ flex: 1, paddingRight: 10 }}>
               <Text style={[styles.voiceTitle, { color: theme === 'dark' ? '#e1e3e0' : '#1c1b1f' }]}>CediSmart Voice</Text>
               <Text accessibilityLiveRegion="polite" style={[styles.voiceStatus, { color: theme === 'dark' ? '#b2b6b1' : '#40493d' }]}>{statusLabel}</Text>
             </View>
-            <TouchableOpacity onPress={() => setIsCompactView((value) => !value)} style={styles.transcriptToggle} accessibilityRole="button" accessibilityLabel={isCompactView ? 'Hide transcript' : 'Show transcript'} accessibilityState={{ selected: isCompactView }}>
+            {!isTypingInVoice && <TouchableOpacity onPress={() => setIsCompactView((value) => !value)} style={styles.transcriptToggle} accessibilityRole="button" accessibilityLabel={isCompactView ? 'Hide transcript' : 'Show transcript'} accessibilityState={{ selected: isCompactView }}>
               <MessageSquare size={21} color={theme === 'dark' ? '#4ade80' : '#0d631b'} />
-            </TouchableOpacity>
-          </View>
-          {voiceError && (
+            </TouchableOpacity>}
+          </View>}
+          {voiceError && !shortComposer && (
             <View style={styles.errorPanel}>
               <Text style={{ color: theme === 'dark' ? '#e1e3e0' : '#1c1b1f', flex: 1, fontSize: 13, lineHeight: 20 }}>{voiceError}</Text>
               <TouchableOpacity onPress={() => {
-                if (permissionDenied) { void Linking.openSettings(); return; }
+                if (isTypingInVoice) { void handleSendTypedInVoice(); return; }
+                if (permissionDenied) { void Linking.openSettings().catch(() => Alert.alert('Open Settings', 'Allow microphone access for CediSmart.')); return; }
                 if (retryReplyRef.current) { void retryNaturalVoice(); return; }
                 if (retryAudioRef.current) { void stopAndProcessAudio(retryAudioRef.current); return; }
                 setVoiceError(null);
                 mutedRef.current = false;
                 setIsMuted(false);
                 void startListeningLoop();
-              }} style={[styles.transcriptToggle, retryReplyRef.current ? { width: 76, height: 52 } : undefined]} accessibilityRole="button" accessibilityLabel={permissionDenied ? 'Open microphone settings' : retryReplyRef.current ? 'Retry voice' : retryAudioRef.current ? 'Retry voice request' : 'Retry microphone'}>
+              }} style={[styles.transcriptToggle, { width: 86, minHeight: 54 }]} accessibilityRole="button" accessibilityLabel={retryLabel}>
                 <RefreshCw size={20} color={theme === 'dark' ? '#4ade80' : '#0d631b'} />
-                {retryReplyRef.current && <Text style={{ color: theme === 'dark' ? '#4ade80' : '#0d631b', fontSize: 12 }}>Retry voice</Text>}
+                <Text style={{ color: controlInk, fontSize: 12 }}>{retryLabel}</Text>
               </TouchableOpacity>
             </View>
           )}
 
           {/* MAIN CONTENT AREA */}
-          {!isCompactView ? (
+          {!isCompactView && !isTypingInVoice ? (
             /* Mode 1: Full-Screen Large Voice Orb Mode */
             <View style={styles.centerOrbWrapper}>
               <TouchableOpacity
                 activeOpacity={0.9}
                 onPress={handleOrbPress}
                 accessibilityRole="button"
-                accessibilityLabel={voiceState === 'speaking' ? 'Interrupt response' : voiceState === 'thinking' ? 'Cancel response' : 'Listening automatically'}
+                accessibilityLabel={orbLabel}
               >
-                <VoiceOrb state={voiceState} audioLevel={audioLevel} size={210} interruptedTrigger={interruptedTrigger} />
+                <VoiceOrb state={voiceState} audioLevel={audioLevel} size={availableHeight && availableHeight < 500 ? 112 : 210} interruptedTrigger={interruptedTrigger} />
               </TouchableOpacity>
+              {!!streamingAiText && voiceState === 'speaking' && (
+                <Text numberOfLines={3} ellipsizeMode="head" style={{ color: controlInk, fontSize: 16, lineHeight: 23, textAlign: 'center', paddingHorizontal: 24, marginTop: 18 }}>
+                  {streamingAiText}
+                </Text>
+              )}
+              {actionToast && <Text style={{ color: controlInk, fontWeight: '600', marginTop: 12 }}>{actionToast.title}</Text>}
             </View>
           ) : (
             /* Mode 2: Live Speech-Synced Transcript Screen with Mini-Orb sharing exact same conversation history */
@@ -1202,7 +1211,8 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                 onContentSizeChange={() => scrollViewRef.current?.scrollToEnd({ animated: true })}
               >
                 {messages.map((msg, idx) => {
-                  const displayText = msg.content;
+                  if (msg.id === 'default_greeting') return null;
+                  const displayText = msg.role === 'model' ? voiceText(msg.content) || 'Review the details in chat.' : msg.content;
 
                   if (msg.role === 'user') {
                     return (
@@ -1220,19 +1230,24 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                     </View>
                   );
                 })}
+                {!!pendingText && (
+                  <View style={styles.userBubbleWrapper}>
+                    <View style={styles.userBubble}><Text style={styles.userBubbleText}>{pendingText}</Text></View>
+                  </View>
+                )}
               </ScrollView>
 
               {/* Anchored Mini Voice Orb right above bottom controls */}
-              <View style={styles.miniOrbWrapper}>
+              {!isTypingInVoice && <View style={styles.miniOrbWrapper}>
                 <TouchableOpacity
                   activeOpacity={0.88}
                   onPress={handleOrbPress}
                   accessibilityRole="button"
-                  accessibilityLabel={voiceState === 'speaking' ? 'Interrupt response' : voiceState === 'thinking' ? 'Cancel response' : 'Listening automatically'}
+                  accessibilityLabel={orbLabel}
                 >
                   <VoiceOrb state={voiceState} audioLevel={audioLevel} size={64} interruptedTrigger={interruptedTrigger} />
                 </TouchableOpacity>
-              </View>
+              </View>}
             </View>
           )}
 
@@ -1354,8 +1369,9 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                             activeOpacity={0.7}
                             onPress={() => {
                               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                              setVoicePersona(key);
-                              AsyncStorage.setItem('cedismart_voice_persona', key).catch(() => {});
+                              onPersona(key);
+                              setShowVoiceSubmenu(false);
+                              setShowAttachMenu(false);
                             }}
                             style={[
                               styles.attachMenuItem,
@@ -1415,11 +1431,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
           {/* ChatGPT Voice Bottom Bar */}
           {isTypingInVoice ? (
             /* In-Voice Mode Text Input Bar (Keyboard does NOT exit voice mode) */
-            <KeyboardAvoidingView
-              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-              keyboardVerticalOffset={Platform.OS === 'ios' ? 12 : 0}
-            >
-              <View style={[styles.inlineTypeBar, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+              <View style={[styles.inlineTypeBar, { paddingBottom: shortComposer ? 6 : Math.max(insets.bottom, 10) }]}>
                 {attachedImage && (
                   <View style={styles.attachPreviewRow}>
                     <View style={styles.attachPreviewChip}>
@@ -1439,10 +1451,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
 
                 <View style={styles.inlineTypeCapsule}>
                   <TouchableOpacity
-                    onPress={() => {
-                      setIsTypingInVoice(false);
-                      setVoiceInputText('');
-                    }}
+                    onPress={cancelTyping}
                     style={styles.inlineCancelBtn}
                     accessibilityLabel="Cancel typing"
                   >
@@ -1452,10 +1461,12 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                   <TextInput
                     ref={voiceInputRef}
                     style={styles.inlineTextInput}
+                    accessibilityLabel="Message in voice mode"
+                    submitBehavior="submit"
                     placeholder="Ask CediSmart..."
                     placeholderTextColor="#9CA3AF"
                     value={voiceInputText}
-                    onChangeText={setVoiceInputText}
+                    onChangeText={value => { setVoiceInputText(value); setVoiceError(null); }}
                     onSubmitEditing={handleSendTypedInVoice}
                     returnKeyType="send"
                     autoFocus
@@ -1471,59 +1482,56 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                   </TouchableOpacity>
                 </View>
               </View>
-            </KeyboardAvoidingView>
           ) : (
             /* Standard ChatGPT Voice Bottom Bar (Ask CediSmart pill, Mute, White X close) */
             <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 16) }]}>
-              {/* Ask CediSmart pill (tapping opens in-voice keyboard, does NOT exit voice mode) */}
-              <TouchableOpacity
-                onPress={() => {
-                  Haptics.selectionAsync().catch(() => {});
-                  enterTyping();
-                }}
-                activeOpacity={0.8}
-                style={styles.askPill}
-                accessibilityLabel="Type in voice mode"
-              >
+              <View style={[styles.askPill, lightControl]}>
                 <TouchableOpacity
+                  accessibilityRole="button" accessibilityLabel="Attachments and voice options"
+                  style={{ width: 44, height: 48, alignItems: 'center', justifyContent: 'center' }}
                   onPress={() => {
-                    Haptics.selectionAsync().catch(() => {});
-                    setShowAttachMenu((prev) => !prev);
+                    typingRef.current = true;
+                    void stopMicrophone();
+                    if (isProcessingRef.current) void interruptResponse();
+                    setShowVoiceSubmenu(false);
+                    setShowAttachMenu(prev => !prev);
                   }}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 >
-                  <Plus size={18} color="#9CA3AF" />
+                  <Plus size={20} color={controlInk} />
                 </TouchableOpacity>
-                <Text style={styles.askPillText}>Ask CediSmart...</Text>
-              </TouchableOpacity>
+                <TouchableOpacity onPress={enterTyping} accessibilityRole="button" accessibilityLabel="Type in voice mode"
+                  style={{ flex: 1, minHeight: 48, justifyContent: 'center' }}>
+                  <Text numberOfLines={1} style={[styles.askPillText, { color: controlInk }]}>Ask CediSmart…</Text>
+                </TouchableOpacity>
+              </View>
 
               {/* Mute / Unmute Button */}
               <TouchableOpacity
                 onPress={handleToggleMute}
                 activeOpacity={0.8}
-                style={[styles.muteBtn, isMuted && styles.mutedActive]}
+                style={[styles.muteBtn, lightControl, isMuted && styles.mutedActive]}
                 accessibilityLabel={isMuted ? 'Unmute microphone' : 'Mute microphone'}
               >
                 {isMuted ? (
                   <MicOff size={22} color="#f43f5e" />
                 ) : (
-                  <Mic size={22} color="#FFFFFF" />
+                  <Mic size={22} color={controlInk} />
                 )}
               </TouchableOpacity>
 
-              {/* White Circular Close Button: ONLY this button closes voice mode */}
+              {/* Return to the shared chat. */}
               <TouchableOpacity
                 onPress={handleClose}
                 activeOpacity={0.85}
-                style={styles.closeBtn}
+                style={[styles.closeBtn, light && { backgroundColor: controlInk }]}
                 accessibilityLabel="Close voice mode"
               >
-                <X size={22} color="#000000" />
+                <X size={22} color={light ? '#fff' : '#000'} />
               </TouchableOpacity>
             </View>
           )}
         </SafeAreaView>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };
@@ -1582,6 +1590,8 @@ const styles = StyleSheet.create({
   },
   transcriptContainer: {
     flex: 1,
+    minHeight: 0,
+    overflow: 'hidden',
     justifyContent: 'space-between',
   },
   transcriptScroll: {
@@ -1734,7 +1744,7 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 18,
+    paddingHorizontal: 5,
     backgroundColor: 'rgba(255, 255, 255, 0.1)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.08)',
@@ -1743,7 +1753,7 @@ const styles = StyleSheet.create({
   askPillText: {
     fontSize: 14,
     color: '#9CA3AF',
-    marginLeft: 8,
+    marginLeft: 0,
     fontFamily: 'Inter_400Regular',
   },
   muteBtn: {
@@ -1770,6 +1780,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   inlineTypeBar: {
+    flexShrink: 0,
     paddingHorizontal: 16,
     paddingTop: 8,
     width: '100%',
