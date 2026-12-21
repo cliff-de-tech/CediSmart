@@ -107,7 +107,6 @@ async function install(apk: Apk) {
     }
     if (!FileSystem.cacheDirectory) throw new Error('No app cache');
     setApkPhase('downloading', apk.code);
-    Alert.alert('Downloading update', 'Keep CediSmart open. You can see progress in Settings → App & System. Android will ask you to confirm after verification.');
     const download = FileSystem.createDownloadResumable(apk.url, FileSystem.cacheDirectory + 'cedismart-update.apk', {}, progress => {
       if (attempt === downloadAttempt) reportDownloadProgress(progress);
     });
@@ -195,4 +194,36 @@ export async function checkForUpdates(pending: boolean) {
   } catch {
     Alert.alert('Update check failed', 'Check your connection and try again later.');
   }
+}
+
+type DownloadProgress = { label: string; percent: number | null; detail?: string };
+
+export function updateProgress(
+  apk: ApkUpdateStatus,
+  ota: { isDownloading: boolean; downloadProgress?: number; isUpdatePending: boolean }
+): DownloadProgress | null {
+  const mb = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
+  if (apk.phase === 'downloading') {
+    return {
+      label: 'Downloading Android update',
+      percent: apk.percent,
+      detail: apk.bytesExpected === null ? `${mb(apk.bytesWritten)} downloaded`
+        : `${mb(apk.bytesWritten)} of ${mb(apk.bytesExpected)}`,
+    };
+  }
+  if (apk.phase === 'verifying') return { label: 'Verifying Android update', percent: 100 };
+  if (apk.phase === 'preparing') return { label: 'Preparing download…', percent: null };
+  if (ota.isDownloading) {
+    const fraction = ota.downloadProgress;
+    // Expo reports 0–1. Completion is confirmed separately by isUpdatePending.
+    const percent = fraction !== undefined && Number.isFinite(fraction) && fraction >= 0
+      ? Math.min(100, Math.floor(fraction * 100 + 1e-8)) : null;
+    return { label: percent === 100 ? 'Finishing update…' : 'Downloading update', percent };
+  }
+  if (apk.phase === 'error') return { label: 'Download failed. Tap to retry.', percent: null };
+  if (apk.phase === 'permission') return { label: 'Allow installation, then check again', percent: null };
+  if (apk.phase === 'installer-opened') return { label: 'Confirm in the Android installer', percent: 100 };
+  if (apk.phase === 'browser') return { label: 'Check your browser downloads', percent: null };
+  if (ota.isUpdatePending) return { label: 'Restart to update', percent: 100 };
+  return null;
 }

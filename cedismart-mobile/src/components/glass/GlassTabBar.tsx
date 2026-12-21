@@ -1,3 +1,4 @@
+import { DownloadBanner } from '../shared/UpdateProgress';
 import React, { useEffect, useRef, useState } from 'react';
 import { I18nManager, Keyboard, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
@@ -216,6 +217,7 @@ export function GlassTabBar({ state, descriptors, navigation }: BottomTabBarProp
         { bottom: metrics.bottom, left: metrics.left, right: metrics.right },
       ]}
     >
+      {state.routes[state.index].name !== 'SettingsTab' && <DownloadBanner />}
       <GlassSurface
         radius={36}
         elevated

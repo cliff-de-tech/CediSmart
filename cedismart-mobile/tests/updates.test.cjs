@@ -362,3 +362,26 @@ test('a slow profile refresh cannot undo a confirmed photo change', async () => 
   assert.equal(p.state.user.avatar_url, 'new');
   assert.equal(p.files.get('user_avatar_owner'), 'new');
 });
+
+test('in-app progress follows the Expo fraction and shows completion only when ready', () => {
+  const { updateProgress, getApkUpdateStatus } = app();
+  const status = getApkUpdateStatus();
+  const ota = { isDownloading: true, isUpdatePending: false };
+  for (const [fraction, expected] of [[0,0],[0.29,29],[0.579,57],[0.9999,99],[1,100],[undefined,null],[NaN,null],[-1,null]]) {
+    assert.equal(updateProgress(status, { ...ota, downloadProgress: fraction }).percent, expected);
+  }
+  assert.equal(updateProgress(status, { ...ota, isDownloading:false, downloadProgress:0.7 }), null);
+  const ready = updateProgress(status, { isUpdatePending:true, isDownloading:false });
+  assert.equal(ready.percent,100);
+  assert.match(ready.label,/Restart/);
+});
+
+test('Android download, verification and errors have separate states', () => {
+  const { updateProgress } = app();
+  const ota = { isDownloading:false, isUpdatePending:false };
+  const apk = { phase:'downloading', percent:37, bytesWritten:37000000, bytesExpected:100000000 };
+  assert.equal(updateProgress(apk,ota).detail, '37.0 MB of 100.0 MB');
+  assert.equal(updateProgress(apk,ota).percent,37);
+  assert.equal(updateProgress({...apk, phase:'verifying'},ota).percent,100);
+  assert.equal(updateProgress({...apk, phase:'error'},ota).percent,null);
+});
