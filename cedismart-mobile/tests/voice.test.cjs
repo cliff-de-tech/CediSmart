@@ -203,3 +203,48 @@ test('voice proposals preserve income, and ambiguous wallets or categories requi
   assert.equal(voiceProposal({ amount: '-1', type: 'income', category: 'Salary' }), null);
   assert.equal(voiceProposal({ amount: '25', type: 'unknown', category: 'Salary' }), null);
 });
+
+const { VoiceCapture } = loadTS('src/services/voiceCapture.ts', { './voiceSession': { SpeechDetector } });
+
+function mic(capture, ms, amplitude, rate = 16000) {
+  const pcm = new Float32Array(Math.round(rate * ms / 1000));
+  for (let i = 0; i < pcm.length; i++) pcm[i] = amplitude * Math.sin(2 * Math.PI * 240 * i / rate);
+  return capture.append({ sampleRate: rate, channels: 1, data: pcm.buffer });
+}
+
+test('short greeting after zero-filled startup submits over room noise, even inside a single Android buffer', () => {
+  for (const rate of [16000, 44100, 48000]) {
+    const v = new VoiceCapture();
+    for (let i = 0; i < 4; i++) mic(v, 100, 0, rate);
+    for (let i = 0; i < 5; i++) assert.equal(mic(v, 100, 0.005, rate).hasSpeech, false);
+    assert.equal(mic(v, 100, 0.08, rate).hasSpeech, true);
+    for (let i = 0; i < 9; i++) assert.equal(mic(v, 100, 0.005, rate).shouldSend, false);
+    assert.equal(mic(v, 100, 0.005, rate).shouldSend, true);
+  }
+});
+
+test('a brief greeting before calibration survives uneven buffers and long leading silence is clipped', () => {
+  for (const delay of [0, 5000]) {
+    const v = new VoiceCapture();
+    for (let i = 0; i < delay; i += 100) mic(v, 100, 0.0001);
+    for (const length of [13, 44, 13, 50]) mic(v, length, 0.01);
+    for (let i = 0; i < 9; i++) mic(v, 100, 0.0001);
+    assert.equal(mic(v, 100, 0.0001).shouldSend, true);
+    const wav = Buffer.from(v.toWavBase64(), 'base64');
+    assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(wav.readUInt32LE(40), wav.length - 44);
+    assert.ok(wav.length < 4 * 32000);
+    assert.ok(wav.readInt16LE(wav.length - 32000 - 10) !== 0);
+  }
+});
+
+test('empty buffers, steady room noise and clicks are not submitted', () => {
+  const v = new VoiceCapture();
+  for (let i = 0; i < 79; i++) assert.equal(mic(v, 100, 0).shouldSend, false);
+  assert.equal(mic(v, 100, 0).noSignal, true);
+  assert.equal(v.hasSignal, false);
+  for (let i = 0; i < 20; i++) assert.equal(mic(v, 100, 0.006).hasSpeech, false);
+  mic(v, 12, 1);
+  for (let i = 0; i < 20; i++) assert.equal(mic(v, 100, 0.006).shouldSend, false);
+  assert.equal(v.hasSignal, true);
+});

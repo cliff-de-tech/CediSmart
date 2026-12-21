@@ -20,7 +20,11 @@ export class SpeechDetector {
     if (hasMeter && elapsed > 0) {
       this.lastMeterAt = time;
       this.peak = Math.max(this.peak, metering);
-      this.history.push({ time, level: metering, duration: elapsed });
+      // Android can start with zero-filled buffers. Treating those as room noise
+      // pins the floor below the actual room and prevents any end-of-speech pause.
+      if (this.history.length || metering > -100) {
+        this.history.push({ time, level: metering, duration: elapsed });
+      }
       this.history = this.history.filter((sample) => time - sample.time <= 2000);
       if (time >= 300 && this.history.length >= 3) {
         const levels = this.history.map((sample) => sample.level).sort((a, b) => a - b);
@@ -28,15 +32,23 @@ export class SpeechDetector {
         // Learn the room level before speech; never raise it to match the user's voice.
         this.noiseFloor = this.detected && this.noiseFloor !== null
           ? Math.min(this.noiseFloor, floor) : floor;
-        const onset = Math.max(-68, this.noiseFloor + 8);
+        const onset = Math.max(-72, this.noiseFloor + 7);
         if (!this.detected) {
           // Keep the opening syllables: speech may begin before room calibration finishes.
           let voicedMs = 0;
           let previousTime = 0;
+          let voicedFrames = 0;
           for (const sample of this.history) {
-            if (sample.time - previousTime > 250) voicedMs = 0;
-            voicedMs = sample.level > onset ? voicedMs + sample.duration : 0;
-            if (voicedMs >= 150) {
+            if (sample.time - previousTime > 250 || sample.level <= onset) {
+              voicedMs = voicedFrames = 0;
+            }
+            if (sample.level > onset) {
+              voicedMs += sample.duration;
+              voicedFrames++;
+            }
+            // A quick "hi" can have just 80–120 ms of voiced sound. Require
+            // several short frames or two longer readings to reject single clicks.
+            if (voicedMs >= 80 && voicedFrames >= 2) {
               this.detected = true;
               this.lastSpeechAt = sample.time;
             }
@@ -44,7 +56,7 @@ export class SpeechDetector {
           }
         }
         if (this.detected) {
-          if (metering > onset - 4) this.lastSpeechAt = time;
+          if (metering > onset - 3) this.lastSpeechAt = time;
           else shouldSend = time - this.lastSpeechAt >= 1000;
         }
       }

@@ -137,6 +137,8 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const [isCompactView, setIsCompactView] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
+  const [heardSpeech, setHeardSpeech] = useState(false);
+  const [listeningHint, setListeningHint] = useState('');
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [dynamicStatus, setDynamicStatus] = useState<string | null>(null);
@@ -384,6 +386,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         });
         if (!isCurrentTurn(turn) || !canListen()) return;
         captureRef.current = new VoiceCapture();
+        setHeardSpeech(false);
         captureActiveRef.current = true;
         lastBufferAtRef.current = Date.now();
         await stream.start();
@@ -414,6 +417,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     if (!visible) return;
     activeRef.current = true;
     foregroundRef.current = AppState.currentState !== 'background';
+    setListeningHint('');
     setPendingText('');
     microphonePermissionRef.current = false;
     setPermissionDenied(false);
@@ -484,7 +488,13 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     try {
       const detection = captureRef.current.append(buffer);
       setAudioLevel(detection.level);
-      if (detection.shouldSend) {
+      setHeardSpeech(detection.hasSpeech);
+      if (detection.hasSpeech) setListeningHint('');
+      if (detection.noSignal) {
+        void stopMicrophone();
+        setVoiceState('idle');
+        setVoiceError('No microphone sound. Check mic access and close any other recording apps, then retry.');
+      } else if (detection.shouldSend) {
         console.info('[VoiceSupport] Automatic speech submission', {
           durationMs: Math.round(detection.durationMillis), sampleRate: buffer.sampleRate,
         });
@@ -685,7 +695,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         isProcessingRef.current = false;
         setDynamicStatus(null);
         setVoiceState('idle');
-        // A noise-only turn should not require the user to touch the screen.
+        setListeningHint("I didn’t catch that. Please say it again.");
         void startListeningLoop();
         return;
       }
@@ -1072,7 +1082,10 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     if (voiceState === 'speaking' || voiceState === 'thinking') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
       void interruptResponse();
-    } else if (voiceState === 'idle' && !isMuted) {
+    } else if (voiceState === 'listening' && canListen() && captureActiveRef.current) {
+      if (captureRef.current.hasSignal) void stopAndProcessAudio();
+      else setListeningHint('No sound yet. Check your microphone.');
+    } else if (voiceState === 'idle' && !isMuted && !voiceError) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       void startListeningLoop();
     } else {
@@ -1121,7 +1134,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const retryLabel = retryReplyRef.current ? 'Retry voice' : retryAudioRef.current
     ? 'Retry audio' : permissionDenied ? 'Settings' : isTypingInVoice ? 'Retry send' : 'Retry mic';
   const orbLabel = voiceState === 'speaking' ? 'Interrupt response' : voiceState === 'thinking'
-    ? 'Cancel response' : isMuted ? 'Microphone muted' : voiceState === 'listening' ? 'Listening' : 'Start listening';
+    ? 'Cancel response' : isMuted ? 'Microphone muted' : voiceState === 'listening' ? 'Send recording' : 'Start listening';
   const statusLabel = voiceError ? 'Voice paused'
     : showAttachMenu ? 'Microphone paused'
     : isTypingInVoice ? 'Type your message'
@@ -1129,7 +1142,8 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     : dynamicStatus ? `${dynamicStatus} · tap to cancel`
     : voiceState === 'thinking' ? 'Understanding · tap the orb to cancel'
     : isMuted ? 'Microphone muted'
-    : voiceState === 'listening' ? 'Listening · speak naturally'
+    : voiceState === 'listening' ? heardSpeech ? 'Hearing you · tap the orb to send'
+      : listeningHint || 'Listening · tap the orb to send'
     : 'Getting ready…';
 
   return (

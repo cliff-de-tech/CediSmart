@@ -8,6 +8,15 @@ export class VoiceCapture {
   private chunks: Float32Array[] = [];
   private samples = 0;
   private sampleRate = 0;
+  private retainedSamples = 0;
+  private frameSamples = 0;
+  private frameEnergy = 0;
+  private lastSignal = 0;
+  private detection = this.detector.update(0);
+
+  get hasSignal() {
+    return this.lastSignal > 0 && this.samples - this.lastSignal < this.retainedSamples;
+  }
 
   append(buffer: MicrophoneBuffer) {
     if (!Number.isFinite(buffer.sampleRate) || buffer.sampleRate <= 0 ||
@@ -20,7 +29,8 @@ export class VoiceCapture {
     this.sampleRate = buffer.sampleRate;
     const input = new Float32Array(buffer.data);
     const mono = new Float32Array(Math.floor(input.length / buffer.channels));
-    let energy = 0;
+    // Measure 20 ms frames independently of Expo's device-specific buffer sizes.
+    const window = Math.max(1, Math.round(this.sampleRate * 0.02));
     for (let frame = 0; frame < mono.length; frame++) {
       let value = 0;
       for (let channel = 0; channel < buffer.channels; channel++) {
@@ -29,20 +39,33 @@ export class VoiceCapture {
       value = Math.max(-1, Math.min(1, value / buffer.channels));
       if (!Number.isFinite(value)) throw new Error('Invalid microphone samples');
       mono[frame] = value;
-      energy += value * value;
+      this.frameEnergy += value * value;
+      if (++this.frameSamples === window) {
+        const end = this.samples + frame + 1;
+        const power = this.frameEnergy / window;
+        if (power > 1e-10) this.lastSignal = end;
+        this.detection = this.detector.update(end * 1000 / this.sampleRate,
+          power > 0 ? 10 * Math.log10(power) : -160);
+        this.frameSamples = this.frameEnergy = 0;
+      }
     }
     this.chunks.push(mono);
     this.samples += mono.length;
     const durationMillis = this.samples / this.sampleRate * 1000;
-    const rms = mono.length ? Math.sqrt(energy / mono.length) : 0;
-    const detection = this.detector.update(durationMillis, rms > 0 ? 20 * Math.log10(rms) : -160);
-    return { ...detection, durationMillis };
+    this.retainedSamples += mono.length;
+    // Only keep enough pre-roll to include the detector's entire lookback.
+    if (!this.detection.hasSpeech) {
+      while (this.chunks.length && this.retainedSamples - this.chunks[0].length >= this.sampleRate * 2.3) {
+        this.retainedSamples -= this.chunks.shift()!.length;
+      }
+    }
+    return { ...this.detection, durationMillis, noSignal: !this.lastSignal && durationMillis >= 8000 };
   }
 
   /** Uses the device's actual rate, never a hard-coded codec label or rate. */
   toWavBase64(): string {
-    if (!this.samples || !this.sampleRate) throw new Error('No microphone audio received');
-    const bytes = new Uint8Array(44 + this.samples * 2);
+    if (!this.retainedSamples || !this.sampleRate) throw new Error('No microphone audio received');
+    const bytes = new Uint8Array(44 + this.retainedSamples * 2);
     const view = new DataView(bytes.buffer);
     const text = (offset: number, value: string) => {
       for (let i = 0; i < value.length; i++) bytes[offset + i] = value.charCodeAt(i);
@@ -51,7 +74,7 @@ export class VoiceCapture {
     text(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
     view.setUint16(22, 1, true); view.setUint32(24, this.sampleRate, true);
     view.setUint32(28, this.sampleRate * 2, true); view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, this.samples * 2, true);
+    view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, this.retainedSamples * 2, true);
     let offset = 44;
     for (const chunk of this.chunks) {
       for (const sample of chunk) {
