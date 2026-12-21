@@ -63,9 +63,10 @@ export class VoiceCapture {
   }
 
   /** Uses the device's actual rate, never a hard-coded codec label or rate. */
-  toWavBase64(): string {
+  toWavBase64(maxSeconds?: number): string {
     if (!this.retainedSamples || !this.sampleRate) throw new Error('No microphone audio received');
-    const bytes = new Uint8Array(44 + this.retainedSamples * 2);
+    const count = maxSeconds ? Math.min(this.retainedSamples, Math.round(maxSeconds * this.sampleRate)) : this.retainedSamples;
+    const bytes = new Uint8Array(44 + count * 2);
     const view = new DataView(bytes.buffer);
     const text = (offset: number, value: string) => {
       for (let i = 0; i < value.length; i++) bytes[offset + i] = value.charCodeAt(i);
@@ -74,13 +75,16 @@ export class VoiceCapture {
     text(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
     view.setUint16(22, 1, true); view.setUint32(24, this.sampleRate, true);
     view.setUint32(28, this.sampleRate * 2, true); view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, this.retainedSamples * 2, true);
+    view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, count * 2, true);
     let offset = 44;
+    let skip = this.retainedSamples - count;
     for (const chunk of this.chunks) {
-      for (const sample of chunk) {
+      if (skip >= chunk.length) { skip -= chunk.length; continue; }
+      for (const sample of chunk.subarray(skip)) {
         view.setInt16(offset, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
         offset += 2;
       }
+      skip = 0;
     }
     // Avoid spreading an entire recording onto the JS call stack.
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

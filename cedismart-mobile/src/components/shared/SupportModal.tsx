@@ -62,6 +62,7 @@ import {
   Volume2,
   Square,
   CheckCheck,
+  Eye, EyeOff, Pin, PinOff, Reply,
   Landmark,
   ImageIcon,
   Paperclip,
@@ -74,6 +75,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import uuid from 'react-native-uuid';
 import { GlassSurface } from '../glass/GlassSurface';
 import { VoiceSupportModal, VoicePersona, VOICE_PERSONAS } from '../voice/VoiceSupportModal';
+import Animated, { FadeInDown, FadeIn } from 'react-native-reanimated';
+import { ReplyGesture } from './ReplyGesture';
+import { streamReply } from '../../services/supportStream';
+import { privateText, topicFor, suggestions } from '../../services/liveSupport';
+import { SupportInsights } from './SupportInsights';
 import { SupportHeader } from './SupportHeader';
 import { proposalWallet, resolveProposal, restoreSessions, supportHistory, voiceText } from '../../services/supportUi';
 import { VOICE_SYNTHESIS_TIMEOUT_MS } from '../../services/voiceSession';
@@ -180,6 +186,8 @@ export interface Message {
   content: string;
   imageUri?: string;
   attachmentName?: string;
+  quote?: string;
+  stopped?: boolean;
   transactionIds?: string[];
   savedCards?: string[];
   image_base64?: string;
@@ -189,6 +197,7 @@ export interface Message {
 }
 
 export interface ChatSession {
+  pinned?: boolean;
   id: string;
   title: string;
   createdAt: number;
@@ -538,6 +547,17 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     };
   }, [stopSpeech]);
 
+  const [hidden, setHidden] = useState(false);
+  const [quiet, setQuiet] = useState(false);
+  const [quote, setQuote] = useState('');
+  const [streamText, setStreamText] = useState('');
+  const silentRef = useRef(false);
+  silentRef.current = quiet || hidden;
+  const display = (text: string) => privateText(text || '', hidden);
+  const togglePrivacy = () => {
+    stopSpeech();
+    setHidden(value => !value);
+  };
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const [isHistoryLoaded, setIsHistoryLoaded] = useState(false);
@@ -562,6 +582,10 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const isNearBottom = useRef(true);
+  const lastMessage = messages[messages.length - 1];
+  const latestTopic = lastMessage?.role === 'model' && lastMessage.id !== 'default_greeting'
+    && !/\[(PROPOSED|AUTONOMOUS)_/.test(lastMessage.content)
+    ? topicFor(messages[messages.length - 2]?.content || '') : null;
   const isWelcome = messages.every((message) => message.id === 'default_greeting');
 
   // Screenshot / Receipt Vision attachment state
@@ -703,7 +727,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     return sessions
       .filter((session) => (session.messages || []).some((message) => message.role === 'user'))
       .filter((session) => !query || (session.title || 'Conversation').toLowerCase().includes(query))
-      .sort((a, b) => b.updatedAt - a.updatedAt);
+      .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt);
   }, [sessions, historySearch]);
 
   const defaultGreeting: Message = {
@@ -839,21 +863,25 @@ const SupportConversation: React.FC<SupportModalProps> = ({
         };
       });
 
-      // Only save conversations with actual user interactions to history storage
-      const persistable = updated
-        .filter((s) => (s.messages || []).some((m) => m.role === 'user'))
-        .map((s) => ({
-          ...s,
-          messages: s.messages.map(({ image_base64, ...rest }) => rest),
-        }));
-      AsyncStorage.setItem(sessionsStorageKey, JSON.stringify(persistable)).catch(() => {});
       return updated;
     });
   }, [messages, isHistoryLoaded, activeSessionId]);
 
   useEffect(() => {
+    if (!isHistoryLoaded) return;
+    const persistable = sessions
+        .filter((s) => (s.messages || []).some((m) => m.role === 'user'))
+        .map((s) => ({
+          ...s,
+          messages: s.messages.map(({ image_base64, ...rest }) => rest),
+        }));
+    AsyncStorage.setItem(sessionsStorageKey, JSON.stringify(persistable)).catch(() => {});
+  }, [sessions, sessionsStorageKey, isHistoryLoaded]);
+
+  useEffect(() => {
     isNearBottom.current = true;
     setShowScrollToBottom(false);
+    setQuote('');
     setShowAttachMenu(false);
   }, [activeSessionId, visible]);
 
@@ -869,13 +897,21 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     scrollViewRef.current?.scrollToEnd({ animated: true });
   };
 
+  const replyTo = (message: Message) => {
+    if (request.current) return;
+    setQuote((message.role === 'model' ? voiceText(message.content) : message.content).slice(0, 600));
+    Haptics.selectionAsync().catch(() => {});
+    textInputRef.current?.focus();
+  };
+
   const handleMessagePress = (msg: Message) => {
+    if (hidden) { replyTo(msg); return; }
     const isUser = msg.role === 'user';
     const actions: { text: string; onPress?: () => void; style?: 'default' | 'cancel' | 'destructive' }[] = [
       {
         text: '📋 Copy Text',
         onPress: () => {
-          Clipboard.setString(msg.content);
+          Clipboard.setString(msg.role === 'model' ? voiceText(msg.content) : msg.content);
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
         },
       },
@@ -892,6 +928,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
       });
     }
 
+    if (!isUser) actions.push({ text: 'Reply', onPress: () => replyTo(msg) });
     actions.push({
       text: 'Cancel',
       style: 'cancel' as const,
@@ -1082,6 +1119,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
         queryClient.invalidateQueries({ queryKey: ['accounts'] }),
         queryClient.invalidateQueries({ queryKey: ['transactions'] }),
         queryClient.invalidateQueries({ queryKey: ['budgets'] }),
+        queryClient.invalidateQueries({ queryKey: ['support-insights'] }),
         queryClient.invalidateQueries({ queryKey: ['categories'] }),
         queryClient.invalidateQueries({ queryKey: ['reports'] }),
       ]);
@@ -1186,6 +1224,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
         queryClient.invalidateQueries({ queryKey: ['accounts'], refetchType: 'all' }),
         queryClient.invalidateQueries({ queryKey: ['transactions'], refetchType: 'all' }),
         queryClient.invalidateQueries({ queryKey: ['budgets'], refetchType: 'all' }),
+        queryClient.invalidateQueries({ queryKey: ['support-insights'] }),
         queryClient.refetchQueries({ queryKey: ['accounts'], type: 'all' }),
         queryClient.refetchQueries({ queryKey: ['transactions'], type: 'all' }),
         queryClient.refetchQueries({ queryKey: ['transactions', 'summary'], type: 'all' }),
@@ -1292,7 +1331,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
 
   // Explicit playback is independent of the automatic voice reply preference.
   const speakText = async (textToSpeak: string, id?: string, manual = false) => {
-    if (!mounted.current || (!manual && !readAloud.current) || voiceOpen.current ||
+    if (!mounted.current || silentRef.current || (!manual && !readAloud.current) || voiceOpen.current ||
         !textToSpeak.trim() || AppState.currentState !== 'active') return;
     stopSpeech();
     const controller = new AbortController();
@@ -1366,7 +1405,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
         savingCards.current.delete(key);
         if (!saved.has(key)) mark(key, 'idle');
       }
-      if (saved.size) for (const name of ['accounts', 'transactions', 'budgets', 'reports', 'dashboard']) {
+      if (saved.size) for (const name of ['accounts', 'transactions', 'budgets', 'reports', 'dashboard', 'support-insights']) {
         void queryClient.invalidateQueries({ queryKey: [name] });
       }
     }
@@ -1381,6 +1420,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
         queryClient.invalidateQueries({ queryKey: ['accounts'] }),
         queryClient.invalidateQueries({ queryKey: ['transactions'] }),
         queryClient.invalidateQueries({ queryKey: ['budgets'] }),
+        queryClient.invalidateQueries({ queryKey: ['support-insights'] }),
         queryClient.invalidateQueries({ queryKey: ['reports'] }),
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
       ]);
@@ -1426,6 +1466,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
       });
       void Promise.allSettled([
         queryClient.invalidateQueries({ queryKey: ['budgets'] }),
+        queryClient.invalidateQueries({ queryKey: ['support-insights'] }),
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
       ]);
       setCardActionStates((prev) => ({ ...prev, [msgId]: 'saved' }));
@@ -1494,7 +1535,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
       if (payload.imageMimeType && apiMessages.length) {
         Object.assign(apiMessages[apiMessages.length - 1], { image_mime_type: payload.imageMimeType });
       }
-      const response = await apiClient.post('/support/chat', {
+      const responseText = await streamReply({
         messages: apiMessages,
         support_type: supportType,
         device_diagnostics: diagnostics,
@@ -1506,14 +1547,17 @@ const SupportConversation: React.FC<SupportModalProps> = ({
         voice_persona: voicePersona,
         auto_pilot: !!user && supportType !== 'auth' && autoPilot,
         deep_audit: deepAudit,
-      }, { signal: payload.signal });
-      if (!response.data?.response?.trim()) throw new Error('Empty response');
-      return {
-        responseText: response.data.response as string,
-        targetMessageId: payload.targetMessageId,
-      };
+      }, payload.signal, text => {
+        if (mounted.current && !payload.signal.aborted) setStreamText(text);
+      });
+      return { responseText, targetMessageId: payload.targetMessageId };
     },
-    onSettled: () => { request.current = null; },
+    onSettled: (_, __, payload) => {
+      if (request.current?.signal === payload.signal) {
+        request.current = null;
+        if (mounted.current) setStreamText('');
+      }
+    },
     onSuccess: ({ responseText, targetMessageId }, variables) => {
       if (!mounted.current || variables.signal.aborted) return;
       let workingText = responseText;
@@ -1528,6 +1572,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
 
       // If the backend performed an Instant MoMo SMS Rescue or actions involve transactions, refresh all caches immediately!
       const isTxRescueOrAction =
+        workingText.includes('[AUTONOMOUS_TRANSACTION:') ||
         cleanText.includes('Instant MoMo SMS Rescue') ||
         cleanText.includes('Already Synced:') ||
         cleanText.includes('Already Recorded') ||
@@ -1542,6 +1587,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
           queryClient.invalidateQueries({ queryKey: ['accounts'], refetchType: 'all' }),
           queryClient.invalidateQueries({ queryKey: ['transactions'], refetchType: 'all' }),
           queryClient.invalidateQueries({ queryKey: ['budgets'], refetchType: 'all' }),
+          queryClient.invalidateQueries({ queryKey: ['support-insights'] }),
           queryClient.refetchQueries({ queryKey: ['accounts'], type: 'all' }),
           queryClient.refetchQueries({ queryKey: ['transactions'], type: 'all' }),
           queryClient.refetchQueries({ queryKey: ['transactions', 'summary'], type: 'all' }),
@@ -1631,6 +1677,17 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     },
   });
 
+  const cancelReply = () => {
+    if (!request.current) return;
+    request.current.abort();
+    setStreamText('');
+    setMessages(prev => prev.map(m => m.status === 'sending'
+      ? { ...m, status: 'sent' as const, stopped: true } : m));
+    void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+    void queryClient.invalidateQueries({ queryKey: ['accounts'] });
+    void queryClient.invalidateQueries({ queryKey: ['support-insights'] });
+  };
+
   const handleSend = () => {
     if ((!input.trim() && !attachedImage) || !isHistoryLoaded || request.current || chatMutation.isPending) return;
     stopSpeech();
@@ -1644,6 +1701,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
       id: newMsgId,
       role: 'user',
       content: textContent,
+      quote: quote || undefined,
       imageUri: attachedImage?.uri,
       attachmentName: attachedImage?.name,
       image_base64: attachedImage?.base64,
@@ -1658,6 +1716,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     isNearBottom.current = true;
     setShowScrollToBottom(false);
     setMessages(updatedMessages);
+    setQuote('');
     setInput('');
     setAttachedImage(null);
     chatMutation.mutate({
@@ -1780,6 +1839,10 @@ const SupportConversation: React.FC<SupportModalProps> = ({
           <SupportHeader mode="Chat" top={insets.top} onBack={onClose} onSwitch={openVoice}
             disableSwitch={!isHistoryLoaded || chatMutation.isPending} compact={compactHeader}
             onOptions={() => { Keyboard.dismiss(); setShowAttachMenu(true); }}>
+            <TouchableOpacity style={chatStyles.iconButton} onPress={togglePrivacy} accessibilityRole="button"
+              accessibilityLabel={hidden ? 'Show amounts' : 'Hide amounts'}>
+              {hidden ? <EyeOff size={20} color="#c3f7db" /> : <Eye size={20} color="#fff" />}
+            </TouchableOpacity>
             <TouchableOpacity onPress={openHistory} disabled={!isHistoryLoaded || chatMutation.isPending}
               style={chatStyles.iconButton} accessibilityRole="button" accessibilityLabel="Open chat history">
               <PanelLeft size={21} color="#fff" strokeWidth={1.7} />
@@ -1826,6 +1889,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                   <Text style={[chatStyles.welcomeSubtitle, { color: colors.muted }]}>
                     {supportType === 'auth' ? 'Get help with your account, verification or sign-in.' : 'Make sense of spending, manage MoMo, or ask a question.'}
                   </Text>
+                  {!!user?.id && supportType !== 'auth' && !hidden &&
+                    <SupportInsights userId={user.id} colors={colors} onPrompt={handleQuickPrompt} />}
                   <View style={chatStyles.capsuleContainer}>
                     {(showAllPrompts ? quickPrompts : quickPrompts.slice(0, 3)).map((promptText) => {
                       const Icon = promptText.includes('budget') ? PieChart
@@ -1863,7 +1928,9 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                 const stamp = messageTime(msg);
                 const previous = index > 0 ? messageTime(thread[index - 1]) : null;
                 return (
-                  <View key={msg.id || index} style={chatStyles.messageGroup}>
+                  <ReplyGesture key={msg.id || index} onReply={() => replyTo(msg)} color={colors.accent}
+                    disabled={chatMutation.isPending || !!msg.stopped || msg.status === 'failed'}>
+                  <View style={chatStyles.messageGroup}>
                     {stamp && stamp.toDateString() !== previous?.toDateString() && (
                       <Text style={[chatStyles.day, { color: colors.muted }]}>
                         {stamp.toDateString() === new Date().toDateString() ? 'Today' : stamp.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
@@ -1878,11 +1945,12 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                           style={chatStyles.userBubble}
                           accessibilityHint="Long press to copy or edit your message"
                         >
-                          {msg.imageUri && !msg.image_mime_type?.startsWith('image/') && <Text style={{ color: '#caefde' }}>{msg.attachmentName || 'Attached file'}</Text>}
-                          {msg.imageUri && msg.image_mime_type?.startsWith('image/') && (
+                          {!!msg.quote && <Text numberOfLines={2} style={chatStyles.quotedText}>{display(msg.quote)}</Text>}
+                          {!hidden && msg.imageUri && !msg.image_mime_type?.startsWith('image/') && <Text style={{ color: '#caefde' }}>{msg.attachmentName || 'Attached file'}</Text>}
+                          {!hidden && msg.imageUri && msg.image_mime_type?.startsWith('image/') && (
                             <Image source={{ uri: msg.imageUri }} style={chatStyles.messageImage} resizeMode="cover" accessibilityLabel="Attached image" />
                           )}
-                          <Text selectable style={[chatStyles.messageText, { color: '#fff' }]}>{msg.content}</Text>
+                          <Text selectable style={[chatStyles.messageText, { color: '#fff' }]}>{display(msg.content)}</Text>
                         </TouchableOpacity>
                         {msg.status === 'failed' && (
                           <TouchableOpacity disabled={chatMutation.isPending} onPress={() => handleRetryMessage(msg)} style={chatStyles.retryButton} accessibilityRole="button">
@@ -1892,7 +1960,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                             </Text>
                           </TouchableOpacity>
                         )}
-                        {stamp && msg.status === 'sent' && (
+                        {msg.stopped && <Text style={[chatStyles.deliveryStatus, { color: colors.muted }]}>Reply stopped · Check your ledger before resending.</Text>}
+                        {!msg.stopped && stamp && msg.status === 'sent' && (
                           <View style={chatStyles.sentRow}>
                             <Text style={{ fontSize: 11, color: colors.muted }}>{stamp.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true })}</Text>
                             <View accessible accessibilityLabel="Sent"><CheckCheck size={15} color={colors.accent} /></View>
@@ -1909,7 +1978,10 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                               <View style={chatStyles.assistantRow}>
                                 <Image source={require('../../../assets/cedismart_ai_logo.png')} style={chatStyles.assistantLogo} />
                                 <Text style={{ flex: 1, color: colors.text, fontSize: 14, fontWeight: '600' }}>CediSmart</Text>
-                                {!!cleanText && (
+                                <TouchableOpacity style={chatStyles.iconButton} accessibilityRole="button" accessibilityLabel="Reply to message" onPress={() => replyTo(msg)}>
+                                  <Reply color={colors.muted} size={18} />
+                                </TouchableOpacity>
+                                {!hidden && !!cleanText && (
                                   <TouchableOpacity style={chatStyles.iconButton} accessibilityRole="button"
                                     accessibilityLabel={copiedMessageId === msg.id ? 'Response copied' : 'Copy response'}
                                     onPress={() => {
@@ -1920,7 +1992,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                     {copiedMessageId === msg.id ? <Check size={18} color={colors.accent} /> : <Copy size={17} color={colors.muted} />}
                                   </TouchableOpacity>
                                 )}
-                                {!!voiceText(cleanText) && (
+                                {!hidden && !quiet && !!voiceText(cleanText) && (
                                   <TouchableOpacity style={chatStyles.iconButton} accessibilityRole="button"
                                     accessibilityLabel={playingId === msg.id ? 'Stop reading' : 'Read response aloud'}
                                     onPress={() => playingId === msg.id ? stopSpeech() : void speakText(voiceText(cleanText), msg.id, true)}>
@@ -1929,11 +2001,13 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                 )}
                               </View>
                               <TouchableOpacity onLongPress={() => handleMessagePress(msg)} delayLongPress={300} activeOpacity={0.9}>
-                                {parseMarkdown(cleanText, colors.text)}
+                                {parseMarkdown(display(cleanText), colors.text)}
                               </TouchableOpacity>
 
                               {/* 1. Proposed Advisor Transaction Confirmation Cards */}
-                              {proposedTxs.length > 1 &&
+                              {hidden && !!(proposedTxs.length || autonomousTxs.length || proposedBudgets.length) &&
+                                <Text style={{ color: colors.muted }}>Show amounts to review this card.</Text>}
+                              {!hidden && proposedTxs.length > 1 &&
                                 !proposedTxs.every(
                                   (_, idx) =>
                                     cardActionStates[`${msg.id}_tx_${idx}`] === 'saved' ||
@@ -1964,7 +2038,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                   </View>
                                 )}
 
-                              {proposedTxs.map((ptx, idx) => {
+                              {!hidden && proposedTxs.map((ptx, idx) => {
                                 const cardKey = proposedTxs.length > 1 ? `${msg.id}_tx_${idx}` : msg.id;
                                 const state =
                                   cardActionStates[cardKey] ||
@@ -1980,7 +2054,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                   ['Date', date === today ? 'Today' : date],
                                 ];
                                 return (
-                                  <View key={cardKey} style={[chatStyles.interactiveCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                                  <Animated.View entering={FadeInDown.duration(240)} key={cardKey} style={[chatStyles.interactiveCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                                     <Text style={[chatStyles.cardBadgeText, { color: colors.accent, letterSpacing: 1.3 }]}>
                                       {kind.toUpperCase()}{proposedTxs.length > 1 ? `  ${idx + 1}/${proposedTxs.length}` : ''}
                                     </Text>
@@ -1997,7 +2071,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                     </View>
 
                                     {state === 'saved' ? (
-                                      <View
+                                      <Animated.View entering={FadeIn.duration(220)}
                                         style={[
                                           chatStyles.cardSavedBanner,
                                           {
@@ -2011,7 +2085,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                         <Text style={[chatStyles.cardSavedText, { color: colors.accent }]}>
                                           Saved to Ledger • Balance updated
                                         </Text>
-                                      </View>
+                                      </Animated.View>
                                     ) : (
                                       <View style={chatStyles.cardButtonRow}>
                                         <TouchableOpacity accessibilityRole="button"
@@ -2032,12 +2106,12 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                         </TouchableOpacity>
                                       </View>
                                     )}
-                                  </View>
+                                  </Animated.View>
                                 );
                               })}
 
                               {/* 2. Autonomous Auto-Pilot Mutation Cards with Instant Undo */}
-                              {autonomousTxs.map((atx, idx) => {
+                              {!hidden && autonomousTxs.map((atx, idx) => {
                                 const cardKey = autonomousTxs.length > 1 ? `${msg.id}_auto_${idx}` : msg.id;
                                 const state =
                                   cardActionStates[cardKey] ||
@@ -2136,7 +2210,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                               })}
 
                               {/* 3. Proposed Budget Confirmation Cards */}
-                              {proposedBudgets.map((pbg, idx) => {
+                              {!hidden && proposedBudgets.map((pbg, idx) => {
                                 const cardKey = proposedBudgets.length > 1 ? `${msg.id}_bgt_${idx}` : msg.id;
                                 const state =
                                   cardActionStates[cardKey] ||
@@ -2163,14 +2237,14 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                           },
                                         ]}
                                       >
-                                        <PieChart size={13} color="#a855f7" />
-                                        <Text style={[chatStyles.cardBadgeText, { color: '#a855f7' }]}>
+                                        <PieChart size={13} color={colors.accent} />
+                                        <Text style={[chatStyles.cardBadgeText, { color: colors.accent }]}>
                                           Proposed Monthly Budget {proposedBudgets.length > 1 ? `(${idx + 1}/${proposedBudgets.length})` : ''}
                                         </Text>
                                       </View>
                                     </View>
 
-                                    <Text style={[chatStyles.cardAmount, { color: '#a855f7' }]}>
+                                    <Text style={[chatStyles.cardAmount, { color: colors.accent }]}>
                                       {formatGHS(pbg.monthly_limit)}
                                     </Text>
 
@@ -2190,8 +2264,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                           },
                                         ]}
                                       >
-                                        <CheckCircle2 size={16} color="#a855f7" />
-                                        <Text style={[chatStyles.cardSavedText, { color: '#a855f7' }]}>
+                                        <CheckCircle2 size={16} color={colors.accent} />
+                                        <Text style={[chatStyles.cardSavedText, { color: colors.accent }]}>
                                           Budget limit active
                                         </Text>
                                       </View>
@@ -2199,7 +2273,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                       <TouchableOpacity
                                         onPress={() => handleConfirmProposedBudget(cardKey, pbg)}
                                         disabled={state === 'saving'}
-                                        style={[chatStyles.cardPrimaryBtn, { backgroundColor: '#a855f7' }]}
+                                        style={[chatStyles.cardPrimaryBtn, { backgroundColor: '#07634f' }]}
                                       >
                                         {state === 'saving' ? (
                                           <ActivityIndicator size="small" color="white" />
@@ -2238,10 +2312,26 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                       </View>
                     )}
                   </View>
+                  </ReplyGesture>
                 );
               })}
 
-              {chatMutation.isPending && (
+              {!isWelcome && lastMessage?.role === 'model' && !chatMutation.isPending && !showEscalate && <>
+                {!!user?.id && supportType !== 'auth' && !hidden && latestTopic &&
+                  <SupportInsights key={lastMessage.id} initial={latestTopic} userId={user.id} colors={colors} onPrompt={handleQuickPrompt} />}
+                <View style={chatStyles.actionRow}>
+                  {suggestions(lastMessage.content, supportType === 'auth').map(prompt =>
+                    <TouchableOpacity key={prompt} accessibilityRole="button" onPress={() => handleQuickPrompt(prompt)}
+                      style={[chatStyles.actionChip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                      <Text style={{ color: colors.accent, flexShrink: 1 }}>{prompt}</Text>
+                    </TouchableOpacity>)}
+                </View>
+              </>}
+
+              {chatMutation.isPending && !!streamText && (
+                <Text style={[chatStyles.messageText, { color: colors.text }]}>{display(streamText)}</Text>
+              )}
+              {chatMutation.isPending && !streamText && (
                 <View style={chatStyles.thinking} accessibilityLiveRegion="polite">
                   <ActivityIndicator size="small" color={colors.accent} />
                   <Text style={{ color: colors.muted, fontSize: 14 }}>Thinking…</Text>
@@ -2407,8 +2497,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                     onPress={() => handleToggleDeepAudit(false)}
                     style={[chatStyles.modeBadge, { backgroundColor: isDark ? 'rgba(168, 85, 247, 0.15)' : 'rgba(147, 51, 234, 0.12)', borderColor: '#a855f7' }]}
                   >
-                    <Sparkles size={11} color="#a855f7" />
-                    <Text style={[chatStyles.modeBadgeText, { color: '#a855f7' }]}>Deep Audit ✕</Text>
+                    <Sparkles size={11} color={colors.accent} />
+                    <Text style={[chatStyles.modeBadgeText, { color: colors.accent }]}>Deep Audit ✕</Text>
                   </TouchableOpacity>
                 )}
                 {language === 'pidgin' && (
@@ -2438,14 +2528,27 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                 )}
               </View>
             )}
+            {chatMutation.isPending && (
+              <TouchableOpacity onPress={cancelReply} style={chatStyles.stopReply} accessibilityRole="button">
+                <Square size={13} color="#fff" fill="#fff" />
+                <Text style={{ fontWeight: '600', color: '#fff' }}>Stop generating</Text>
+              </TouchableOpacity>
+            )}
+            {!!quote && <View style={[chatStyles.quoteBar, { backgroundColor: colors.userBubble }]}>
+              <Reply size={17} color={colors.accent} />
+              <Text numberOfLines={2} style={{ flex: 1, color: colors.text }}>{display(quote)}</Text>
+              <TouchableOpacity style={chatStyles.iconButton} accessibilityRole="button" accessibilityLabel="Cancel reply" onPress={() => setQuote('')}>
+                <X size={17} color={colors.text} />
+              </TouchableOpacity>
+            </View>}
             <View style={chatStyles.composer}>
               {attachedImage && (
                 <View style={chatStyles.attachmentPreview}>
-                  {attachedImage.mimeType.startsWith('image/')
+                  {!hidden && attachedImage.mimeType.startsWith('image/')
                     ? <Image source={{ uri: attachedImage.uri }} style={chatStyles.attachmentThumbnail} accessibilityLabel="Image ready to send" />
                     : <Paperclip size={22} color={colors.accent} />}
                   <View style={{ flex: 1 }}>
-                    <Text style={{ color: colors.text, fontSize: 14, fontWeight: '500' }}>{attachedImage.name || 'Image attached'}</Text>
+                    <Text style={{ color: colors.text, fontSize: 14, fontWeight: '500' }}>{hidden ? 'Attachment hidden' : attachedImage.name || 'Image attached'}</Text>
                     <Text style={{ color: colors.muted, fontSize: 12, marginTop: 3 }}>Add a message or send to analyse</Text>
                   </View>
                   <TouchableOpacity onPress={() => setAttachedImage(null)} style={chatStyles.iconButton} accessibilityRole="button" accessibilityLabel="Remove attachment">
@@ -2613,7 +2716,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                   <View style={chatStyles.toolControlRow}>
                     <View style={chatStyles.toolControlLeft}>
                       <View style={[chatStyles.toolControlBadge, { backgroundColor: isDark ? 'rgba(168, 85, 247, 0.15)' : 'rgba(147, 51, 234, 0.1)' }]}>
-                        <Sparkles size={16} color="#a855f7" />
+                        <Sparkles size={16} color={colors.accent} />
                       </View>
                       <View style={{ flex: 1, marginRight: 12 }}>
                         <Text style={[chatStyles.toolControlTitle, { color: colors.text }]}>🧠 Deep Financial Audit</Text>
@@ -2762,20 +2865,28 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                         style={chatStyles.historyConversation}
                         accessibilityRole="button"
                         accessibilityState={{ selected: isActive }}
-                        accessibilityLabel={session.title || 'Conversation'}
+                        accessibilityLabel={display(session.title || 'Conversation')}
                       >
                         <Text numberOfLines={1} style={{ color: colors.text, fontSize: 14, fontWeight: isActive ? '600' : '400' }}>
-                          {session.title || 'Conversation'}
+                          {display(session.title || 'Conversation')}
                         </Text>
                         <Text style={{ color: colors.muted, fontSize: 11, marginTop: 5 }}>
                           {new Date(session.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
                         </Text>
                       </TouchableOpacity>
+                      <TouchableOpacity style={chatStyles.iconButton} accessibilityRole="button"
+                        accessibilityLabel={session.pinned ? 'Unpin conversation' : 'Pin conversation'}
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          setSessions(items => items.map(item => item.id === session.id ? { ...item, pinned: !item.pinned } : item));
+                        }}>
+                        {session.pinned ? <PinOff size={18} color={colors.accent} /> : <Pin size={18} color={colors.muted} />}
+                      </TouchableOpacity>
                       <TouchableOpacity
                         onPress={() => handleDeleteSession(session.id)}
                         style={chatStyles.iconButton}
                         accessibilityRole="button"
-                        accessibilityLabel={`Delete conversation: ${session.title || 'Conversation'}`}
+                        accessibilityLabel={`Delete conversation: ${display(session.title || 'Conversation')}`}
                       >
                         <Trash2 size={15} color={colors.muted} strokeWidth={1.6} />
                       </TouchableOpacity>
@@ -2847,6 +2958,10 @@ const SupportConversation: React.FC<SupportModalProps> = ({
         {/* Voice shares the current chat and its history. */}
         <VoiceSupportModal
           visible={showVoiceModal}
+          quiet={quiet}
+          onQuiet={setQuiet}
+          hideAmounts={hidden}
+          onPrivacy={togglePrivacy}
           voicePersona={voicePersona}
           onPersona={handleSelectPersona}
           language={language}
@@ -2891,11 +3006,11 @@ const chatStyles = StyleSheet.create({
   saveButton: { flexDirection: 'row', gap: 6, backgroundColor: '#06644e', borderRadius: 24, paddingHorizontal: 8 },
   conversation: { flexGrow: 1, width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 20, paddingBottom: 16 },
   welcomeConversation: { justifyContent: 'center' },
-  welcome: { paddingVertical: 24, alignItems: 'center' },
+  welcome: { paddingVertical: 8, alignItems: 'center' },
   welcomeMark: { width: 76, height: 76, borderRadius: 38, borderWidth: 5, borderColor: "#81e1b34d", overflow: 'hidden', alignItems: 'center', justifyContent: 'center', marginBottom: 20 },
   welcomeLogo: { width: 66, height: 66, borderRadius: 33 },
   eyebrow: { fontSize: 14, fontWeight: '500', marginBottom: 10 },
-  welcomeTitle: { fontSize: 28, lineHeight: 35, fontWeight: '600', letterSpacing: -0.8, textAlign: 'center', maxWidth: 340 },
+  welcomeTitle: { fontSize: 25, lineHeight: 31, fontWeight: '600', letterSpacing: -0.8, textAlign: 'center', maxWidth: 340 },
   welcomeSubtitle: { fontSize: 14, lineHeight: 21, textAlign: 'center', maxWidth: 300, marginTop: 12 },
   capsuleContainer: { width: '100%', maxWidth: 380, marginTop: 22, gap: 9 },
   morePrompts: { flexDirection: 'row', alignSelf: 'center', alignItems: 'center', gap: 4, minHeight: 44 },
@@ -2912,6 +3027,9 @@ const chatStyles = StyleSheet.create({
   actionChip: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44, maxWidth: '100%' },
   thinking: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12, marginBottom: 16 },
   scrollButton: { position: 'absolute', bottom: 12, alignSelf: 'center', width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  quotedText: { color: '#c3f7db', borderLeftWidth: 2, borderLeftColor: '#a9ebd0', paddingLeft: 9, marginBottom: 8, fontSize: 13 },
+  quoteBar: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingLeft: 14, borderRadius: 16, marginBottom: 6 },
+  stopReply: { flexDirection: 'row', gap: 8, minHeight: 44, alignItems: 'center', justifyContent: 'center', alignSelf: 'center', backgroundColor: '#075644', paddingHorizontal: 18, borderRadius: 24, marginBottom: 8, elevation: 4 },
   composerArea: { paddingHorizontal: 12, paddingTop: 8 },
   composer: { width: '100%', maxWidth: 736, alignSelf: 'center', gap: 8 },
   input: { flex: 1, minWidth: 0, fontSize: 15, lineHeight: 22, minHeight: 50, maxHeight: 120, paddingRight: 12, paddingVertical: 12 },

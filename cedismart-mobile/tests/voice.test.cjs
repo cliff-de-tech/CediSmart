@@ -248,3 +248,64 @@ test('empty buffers, steady room noise and clicks are not submitted', () => {
   for (let i = 0; i < 20; i++) assert.equal(mic(v, 100, 0.006).shouldSend, false);
   assert.equal(v.hasSignal, true);
 });
+
+const { ReplyStream, weekComparison, weekRanges, privateText, isInterruption, topicFor, suggestions } =
+  loadTS('src/services/liveSupport.ts');
+
+test('partial captions have a bounded WAV window and do not trim the final recording', () => {
+  const v = new VoiceCapture();
+  for (let i = 0; i < 4; i++) mic(v, 100, 0.001);
+  for (let i = 0; i < 85; i++) mic(v, 100, 0.2);
+  const partial = Buffer.from(v.toWavBase64(1.8), 'base64');
+  assert.equal(partial.readUInt32LE(40), 57600);
+  assert.equal(partial.length, 57644);
+  assert.equal(Buffer.from(v.toWavBase64(), 'base64').readUInt32LE(40), 284800);
+});
+
+test('playback echo is ignored, a distinct interjection stops a reply', () => {
+  const answer = 'Here is your spending for the month';
+  assert.equal(isInterruption('your spending for the month', answer), false);
+  assert.equal(isInterruption('stop', answer), true);
+  assert.equal(isInterruption('Stop', 'Tap stop to cancel'), false);
+  assert.equal(isInterruption('How about food?', answer), true);
+  assert.equal(isInterruption('', answer), false);
+});
+
+test('stream ignores provisional actions, handles chunk boundaries and requires final output', () => {
+  const visible = [];
+  const stream = new ReplyStream(text => visible.push(text));
+  const raw = '{"delta":"Review \\u20b535"}\n{"delta":" [PROPOSED_TRANSACTION: {\\"amount\\":35}]"}\n{"response":"Review ₵35 [PROPOSED_TRANSACTION: {}]"}';
+  for (const c of raw) stream.append(c);
+  assert.equal(stream.finish(), 'Review ₵35 [PROPOSED_TRANSACTION: {}]');
+  assert.deepEqual(visible, ['Review ₵35','Review ₵35']);
+  const incomplete = new ReplyStream(() => {});
+  incomplete.append('{"delta":"saved"}\n');
+  assert.throws(() => incomplete.finish());
+});
+
+test('week comparisons cross year boundaries and avoid an invented percentage against zero', () => {
+  const r = weekRanges(new Date('2026-01-01T05:00:00Z'));
+  assert.deepEqual({...r}, {start:'2025-12-29',end:'2026-01-01',previousStart:'2025-12-22',previousEnd:'2025-12-25'});
+  assert.match(weekComparison(88,100),/12% less/);
+  assert.doesNotMatch(weekComparison(88,0),/%/);
+  assert.equal(weekComparison(100,NaN),'');
+  assert.equal(topicFor('monthly budgets'),'Budgets');
+  assert.equal(topicFor('compare spending'),'Trends');
+  assert.equal(topicFor('Hi'),null);
+  assert.notDeepEqual(suggestions('How to budget',false),suggestions('What is MoMo',false));
+});
+
+test('privacy covers amounts, formats and account numbers without changing the original', () => {
+  const s = 'GH₵ 12,345.25, ₵4, 50 cedis and 10 pesewas. 0241234567';
+  assert.doesNotMatch(privateText(s,true),/\d/);
+  assert.equal(privateText('Paid fifty-five Ghana cedis and two pesewas',true).includes('fifty'),false);
+  assert.equal(privateText(s,false),s);
+});
+
+test('quoting an old transaction never puts it inside the command and stopped messages are excluded', () => {
+  const history = supportHistory([{id:'1',content:'canceled transfer',role:'user',stopped:true},
+    {id:'2',content:'explain',role:'user',quote:'log 20 cedis'}]);
+  assert.equal(history.length,2);
+  assert.equal(history[0].role,'model');
+  assert.equal(history[1].content,'explain');
+});

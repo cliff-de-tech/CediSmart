@@ -39,9 +39,10 @@ export function VoiceOrb({ state, audioLevel = 0, size = 126, interruptedTrigger
   const core = useAnimatedStyle(() => ({
     transform: [{ scale: 1 + pulse.value * 0.025 + level.value * 0.055 - interrupt.value * 0.1 }],
   }));
-  const wave = useAnimatedStyle(() => ({
-    transform: [{ scaleY: 0.84 + level.value * 0.58 + 0.16 * pulse.value }],
-  }));
+  const history = useSharedValue<number[]>(Array(9).fill(0));
+  useEffect(() => {
+    history.value = [...history.value.slice(1), Math.min(1, Math.max(0, audioLevel))];
+  }, [audioLevel]);
 
   return (
     <View style={[styles.center, { width: size * 1.48, height: size * 1.48 }]}>
@@ -69,14 +70,23 @@ export function VoiceOrb({ state, audioLevel = 0, size = 126, interruptedTrigger
           <Circle cx="64" cy="64" r="63" fill="url(#aqua)" />
           <Circle cx="64" cy="64" r="63" fill="url(#shine)" stroke="#aeffdc" strokeWidth="1.4" />
         </Svg>
-        <Animated.View style={[styles.wave, wave, { gap: size * 0.032 }]}>
+        <Animated.View style={[styles.wave, { gap: size * 0.032 }]}>
           {[12, 24, 39, 19, 32, 48, 27, 17, 10].map((h, i) => (
-            <View key={i} style={{ backgroundColor: 'white', borderRadius: 8, width: size * 0.033, height: size * h / 126 }} />
+            <WaveBar key={i} index={i} size={size} base={h} history={history} />
           ))}
         </Animated.View>
       </Animated.View>
     </View>
   );
+}
+
+function WaveBar({ index, size, base, history }: {
+  index: number; size: number; base: number; history: { value: number[] };
+}) {
+  const animated = useAnimatedStyle(() => ({
+    transform: [{ scaleY: withTiming(0.78 + history.value[index] * 0.95, { duration: 75 }) }],
+  }));
+  return <Animated.View style={[animated, { backgroundColor: 'white', borderRadius: 8, width: size * 0.033, height: size * base / 126 }]} />;
 }
 
 const styles = StyleSheet.create({

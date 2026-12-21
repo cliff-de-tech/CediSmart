@@ -13,10 +13,14 @@ export function restoreSessions(sessions: ChatSession[]) {
 // Only the active attachment belongs in the request. Never send past receipts again.
 export function supportHistory(messages: Message[], currentId?: string) {
   return messages
-    .filter(m => m.id !== 'default_greeting' && !m.id.startsWith('err_') && m.content.trim() &&
+    .filter(m => !m.stopped && m.id !== 'default_greeting' && !m.id.startsWith('err_') && m.content.trim() &&
       (m.id === currentId || (m.status !== 'failed' && m.status !== 'sending')))
     .slice(-12)
-    .map(({ role, content }) => ({ role, content }));
+    // Keep the quote separate so an SMS or command in it cannot be re-executed.
+    .flatMap(({ role, content, quote }) => quote ? [
+      { role: 'model' as const, content: `Quoted earlier message for context only: ${quote}` },
+      { role, content },
+    ] : [{ role, content }]);
 }
 
 export function voiceText(text: string) {

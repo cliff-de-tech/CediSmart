@@ -14,9 +14,12 @@ import {
   KeyboardAvoidingView,
   Alert,
   AppState,
+  Switch,
+  ActivityIndicator,
   Linking,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import Animated, { FadeInDown } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
@@ -36,6 +39,7 @@ import {
   ChevronRight,
   ChevronLeft,
   Volume2,
+  Square,
 } from 'lucide-react-native';
 import {
   useAudioStream,
@@ -52,6 +56,7 @@ import {
   VOICE_RECOGNITION_TIMEOUT_MS,
   VOICE_SYNTHESIS_TIMEOUT_MS,
 } from '../../services/voiceSession';
+import { isInterruption, privateText } from '../../services/liveSupport';
 import { VoiceCapture } from '../../services/voiceCapture';
 import { SupportHeader } from '../shared/SupportHeader';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -95,6 +100,10 @@ export interface VoiceSupportModalProps {
   onPersona: (persona: VoicePersona) => void;
   language: 'en' | 'twi' | 'pidgin';
   autoPilot: boolean;
+  hideAmounts?: boolean;
+  onPrivacy?: () => void;
+  quiet?: boolean;
+  onQuiet?: (quiet: boolean) => void;
   deepAudit: boolean;
   supportType: 'general' | 'auth';
   onAddMessage: (msg: Message) => void;
@@ -109,6 +118,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   onClose,
   messages,
   voicePersona, onPersona, language, autoPilot, deepAudit, supportType,
+  hideAmounts = false, onPrivacy, quiet = false, onQuiet,
   onAddMessage,
   userName,
   phone,
@@ -132,6 +142,20 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [interruptedTrigger, setInterruptedTrigger] = useState(0);
   const [isCompactView, setIsCompactView] = useState(false);
+  const [liveCaptions, setLiveCaptions] = useState(true);
+  const [allowInterruption, setAllowInterruption] = useState(false);
+  const [monitoring, setMonitoring] = useState(false);
+  const [partial, setPartial] = useState('');
+  const [captionFailed, setCaptionFailed] = useState(false);
+  const [preview, setPreview] = useState<VoicePersona | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const previewRef = useRef<AbortController | null>(null);
+  const captionRef = useRef<AbortController | null>(null);
+  const captionAt = useRef(0);
+  const heardRef = useRef(false);
+  const monitorRef = useRef<{ reply: string; clip: VoiceCapture } | null>(null);
+  const silent = quiet || hideAmounts;
+  const display = (text: string) => privateText(text, hideAmounts);
   const [isMuted, setIsMuted] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [heardSpeech, setHeardSpeech] = useState(false);
@@ -300,7 +324,65 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     enabled: visible && !!user && supportType !== 'auth',
   });
 
+  const cancelCaption = () => {
+    captionRef.current?.abort();
+    captionRef.current = null;
+    captionAt.current = 0;
+  };
+
+  const stopMonitor = () => {
+    if (!monitorRef.current) return;
+    monitorRef.current = null;
+    cancelCaption();
+    setMonitoring(false);
+    try { stream.stop(); } catch {}
+  };
+
+  const stopPreview = () => {
+    if (!previewRef.current) return;
+    previewRef.current.abort();
+    previewRef.current = null;
+    setPreview(null);
+    setLoadingPreview(false);
+    void voiceService.stop();
+  };
+
+  const previewVoice = async (persona: VoicePersona) => {
+    const same = preview === persona;
+    stopPreview();
+    if (same || silent) return;
+    const controller = new AbortController();
+    previewRef.current = controller;
+    setPreview(persona);
+    setLoadingPreview(true);
+    const finish = (failed = false) => {
+      if (controller.signal.aborted) return;
+      previewRef.current = null;
+      setPreview(null);
+      setLoadingPreview(false);
+      if (failed) Alert.alert('Preview unavailable', 'Please try again in a moment.');
+    };
+    try {
+      const res = await apiClient.post('/support/voice/synthesize', {
+        text: `Hello, I’m ${VOICE_PERSONAS[persona].name}. What would you like to explore today?`,
+        voice_persona: persona,
+      }, { signal: controller.signal, timeout: VOICE_SYNTHESIS_TIMEOUT_MS });
+      if (controller.signal.aborted) return;
+      if (!res.data?.audio_base64) return finish(true);
+      await voiceService.speakNeural(res.data.audio_base64,
+        () => { if (!controller.signal.aborted) setLoadingPreview(false); },
+        () => finish(), () => finish(true));
+    } catch { finish(true); }
+  };
+
+  useEffect(() => {
+    if (!showVoiceSubmenu || !showAttachMenu || silent) stopPreview();
+  }, [showVoiceSubmenu, showAttachMenu, silent]);
+
   const stopMicrophone = () => {
+    stopMonitor();
+    cancelCaption();
+    setPartial('');
     captureActiveRef.current = false;
     if (microphoneStopRef.current) return microphoneStopRef.current;
     const stopping = (async () => {
@@ -326,6 +408,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
 
   const cleanupVoiceSession = async () => {
     activeRef.current = false;
+    stopPreview();
     ++turnRef.current;
     requestRef.current?.abort();
     requestRef.current = null;
@@ -379,6 +462,9 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         if (!isCurrentTurn(turn) || !canListen()) return;
         captureRef.current = new VoiceCapture();
         setHeardSpeech(false);
+        heardRef.current = false;
+        setPartial('');
+        setCaptionFailed(false);
         captureActiveRef.current = true;
         lastBufferAtRef.current = Date.now();
         await stream.start();
@@ -440,6 +526,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       foregroundRef.current = state === 'active';
       if (isRequestingPermissionRef.current) return;
       if (state === 'background' && activeRef.current) {
+        stopPreview();
         microphonePermissionRef.current = false;
         setDynamicStatus(null);
         setStreamingAiText('');
@@ -472,14 +559,81 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     }
   }, [isTypingInVoice, showAttachMenu, visible]);
 
+  // Keep a single read-only caption request in flight. Results from previous
+  // turns or playback monitors can never become a chat message or action.
+  const requestCaption = async (clip: VoiceCapture, time: number, playback: boolean) => {
+    if (captionRef.current || time < captionAt.current || (!playback && !liveCaptions)) return;
+    const controller = new AbortController();
+    captionRef.current = controller;
+    captionAt.current = time + (playback ? 1000 : 1600);
+    try {
+      const response = await apiClient.post('/support/voice/captions', {
+        audio_base64: clip.toWavBase64(playback ? 1.8 : 7),
+      }, { signal: controller.signal, timeout: 6000 });
+      if (controller.signal.aborted || !activeRef.current) return;
+      const text = String(response.data?.transcript || '').trim();
+      if (!text || isInvalidTranscript(text)) return;
+      if (playback) {
+        const monitor = monitorRef.current;
+        if (monitor?.clip === clip && isInterruption(text, monitor.reply)) {
+          stopMonitor();
+          void interruptResponse();
+        }
+      } else if (captureRef.current === clip && canListen()) {
+        setPartial(text);
+        setCaptionFailed(false);
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        if (playback) stopMonitor();
+        else setCaptionFailed(true);
+      }
+    } finally {
+      if (captionRef.current === controller) captionRef.current = null;
+    }
+  };
+
+  const startMonitor = async (reply: string, turn: number) => {
+    if (!allowInterruption || !microphonePermissionRef.current || mutedRef.current ||
+        !isCurrentTurn(turn) || !foregroundRef.current || typingRef.current) return;
+    const monitor = { reply, clip: new VoiceCapture() };
+    monitorRef.current = monitor;
+    try {
+      await stream.start();
+      if (monitorRef.current === monitor) setMonitoring(true);
+      else if (!captureActiveRef.current && !monitorRef.current) stream.stop();
+    } catch {
+      if (monitorRef.current === monitor) stopMonitor();
+    }
+  };
+
   // Process real PCM samples directly: React renders cannot consume microphone levels.
   const handleMicrophoneBuffer = (buffer: AudioStreamBuffer) => {
+    const monitor = monitorRef.current;
+    if (monitor) {
+      // Playback audio is never passed to the transaction or conversation endpoint.
+      if (mutedRef.current || !activeRef.current || !foregroundRef.current || typingRef.current) return;
+      try {
+        const state = monitor.clip.append(buffer);
+        if (state.durationMillis >= 650 && state.hasSpeech && !state.shouldSend) {
+          void requestCaption(monitor.clip, state.durationMillis, true);
+        }
+      } catch { stopMonitor(); }
+      return;
+    }
     if (!captureActiveRef.current || !canListen()) return;
     lastBufferAtRef.current = Date.now();
     microphoneRestartsRef.current = 0;
     try {
       const detection = captureRef.current.append(buffer);
       setAudioLevel(detection.level);
+      if (detection.hasSpeech && !heardRef.current) {
+        heardRef.current = true;
+        Haptics.selectionAsync().catch(() => {});
+      }
+      if (detection.hasSpeech && detection.durationMillis >= 550 && !detection.shouldSend) {
+        void requestCaption(captureRef.current, detection.durationMillis, false);
+      }
       setHeardSpeech(detection.hasSpeech);
       if (detection.hasSpeech) setListeningHint('');
       if (detection.noSignal) {
@@ -494,6 +648,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       } else if (detection.timedOut) {
         // Stay hands-free through silence. Bound memory without turning off listening.
         captureRef.current = new VoiceCapture();
+        cancelCaption();
       }
     } catch {
       void stopMicrophone();
@@ -523,6 +678,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   }, [visible]);
 
   const synthesizeReply = async (reply: string, signal: AbortSignal): Promise<string | null> => {
+    if (silent) return null;
     const startedAt = Date.now();
     try {
       const response = await apiClient.post('/support/voice/synthesize', {
@@ -542,7 +698,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
 
   const playBridgePhrase = (text: string, audioB64: string, turn: number): Promise<void> => {
     return new Promise<void>((resolve) => {
-      if (!isCurrentTurn(turn)) { resolve(); return; }
+      if (!isCurrentTurn(turn) || silent) { resolve(); return; }
       setVoiceState('speaking');
       setDynamicStatus('Speaking…');
       setStreamingAiText(text);
@@ -574,10 +730,12 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       if (isCurrentTurn(turn)) {
         setVoiceState('speaking');
         setDynamicStatus('Speaking…');
+        void startMonitor(reply, turn);
       }
     };
     const done = () => {
       if (!isCurrentTurn(turn)) return;
+      stopMonitor();
       retryReplyRef.current = null;
       setStreamingAiText(reply);
       isProcessingRef.current = false;
@@ -588,6 +746,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     };
     const failed = () => {
       if (!isCurrentTurn(turn)) return;
+      stopMonitor();
       isProcessingRef.current = false;
       setDynamicStatus(null);
       setVoiceState('idle');
@@ -597,6 +756,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       setIsCompactView(true);
     };
     setStreamingAiText('');
+    if (silent) { done(); return; }
     if (neuralAudio) void voiceService.speakNeural(neuralAudio, started, done, failed, feedback);
     else failed();
   };
@@ -635,7 +795,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     const requestStartedAt = Date.now();
 
     setVoiceState('thinking');
-    setDynamicStatus('Understanding…');
+    setDynamicStatus('Thinking…');
     setAudioLevel(0);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
@@ -655,7 +815,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         user_name: cleanName || userName,
         phone: phone || 'Anonymous',
         initial_context: initialContext,
-        synthesize_audio: true,
+        synthesize_audio: !silent,
         messages: supportHistory(messagesRef.current),
         language,
         voice_persona: voicePersona,
@@ -1031,6 +1191,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       queryClient.invalidateQueries({ queryKey: ['budgets'] });
       queryClient.invalidateQueries({ queryKey: ['reports'] });
+      queryClient.invalidateQueries({ queryKey: ['support-insights'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
 
       if (!isCurrentTurn(turn)) return '';
@@ -1053,6 +1214,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   };
 
   const interruptResponse = async () => {
+    stopMonitor();
     ++turnRef.current;
     requestRef.current?.abort();
     requestRef.current = null;
@@ -1138,7 +1300,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const statusLabel = voiceError ? 'Voice paused'
     : showAttachMenu ? 'Microphone paused'
     : isTypingInVoice ? 'Mic paused while you type'
-    : voiceState === 'speaking' ? 'Speaking · tap the orb to interrupt'
+    : voiceState === 'speaking' ? monitoring ? 'Speaking · mic on · speak to interrupt' : 'Speaking · tap the orb to interrupt'
     : dynamicStatus ? `${dynamicStatus} · tap to cancel`
     : voiceState === 'thinking' ? 'Understanding · tap the orb to cancel'
     : isMuted ? 'Microphone muted'
@@ -1154,12 +1316,12 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const orbSize = Math.max(52, Math.min(isTypingInVoice ? 126 : 164, Math.floor((room - 106) / 1.48)));
   const last = messages[messages.length - 1];
   const previousAnswer = last?.role === 'model' && last.id !== 'default_greeting' ? voiceText(last.content) : '';
-  const caption = pendingText || streamingAiText || (voiceState === 'thinking' || listeningHint ? '' : previousAnswer)
+  const caption = partial || pendingText || streamingAiText || (voiceState === 'thinking' || listeningHint ? '' : previousAnswer)
     || (isTypingInVoice ? 'What would you like to ask?' : '');
   const status = (
     <View style={styles.statusRow}>
       {(isTypingInVoice || isMuted) && <MicOff size={16} color="#b1e9d2" />}
-      <Text accessibilityLiveRegion="polite" style={styles.voiceStatus}>{statusLabel}</Text>
+      <Text accessibilityLiveRegion="polite" style={styles.voiceStatus}>{silent ? 'Quiet · ' : ''}{statusLabel}</Text>
     </View>
   );
 
@@ -1217,7 +1379,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
           )}
 
           {(!isCompactView || isTypingInVoice) ? (
-            <View style={styles.centerOrbWrapper}>
+            <Animated.View entering={FadeInDown.duration(230)} style={styles.centerOrbWrapper}>
               {!shortComposer && !(voiceError && height < 500) && (
                 <TouchableOpacity
                   disabled={isTypingInVoice || isMuted && voiceState === 'idle' || !!voiceError}
@@ -1231,11 +1393,12 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
               {!!caption && !shortComposer && !voiceError && (
                 <Text numberOfLines={height < 420 ? 2 : 4} ellipsizeMode={voiceState === 'speaking' ? 'head' : 'tail'}
                   style={[styles.caption, height < 470 && { fontSize: 17, lineHeight: 22, marginTop: 6 }]}>
-                  {caption}
+                  {display(caption)}
                 </Text>
               )}
-              {actionToast && !isTypingInVoice && <Text style={styles.toastTitle}>{actionToast.title}</Text>}
-            </View>
+              {captionFailed && !shortComposer && <Text style={styles.voiceStatus}>Live captions unavailable</Text>}
+              {actionToast && !isTypingInVoice && <Text style={styles.toastTitle}>{display(actionToast.title)}</Text>}
+            </Animated.View>
           ) : (
             <View style={styles.transcriptContainer}>
               <ScrollView
@@ -1253,7 +1416,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                     return (
                       <View key={msg.id || idx} style={styles.userBubbleWrapper}>
                         <View style={styles.userBubble}>
-                          <Text style={styles.userBubbleText}>{displayText}</Text>
+                          <Text style={styles.userBubbleText}>{display(displayText)}</Text>
                         </View>
                       </View>
                     );
@@ -1261,13 +1424,14 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
 
                   return (
                     <View key={msg.id || idx} style={styles.aiMessageWrapper}>
-                      <Text style={[styles.aiMessageText, { color: controlInk }]}>{displayText}</Text>
+                      <Text style={[styles.aiMessageText, { color: controlInk }]}>{display(displayText)}</Text>
                     </View>
                   );
                 })}
+                {!!partial && <Text style={styles.userBubbleText}>{display(partial)}</Text>}
                 {!!pendingText && (
                   <View style={styles.userBubbleWrapper}>
-                    <View style={styles.userBubble}><Text style={styles.userBubbleText}>{pendingText}</Text></View>
+                    <View style={styles.userBubble}><Text style={styles.userBubbleText}>{display(pendingText)}</Text></View>
                   </View>
                 )}
               </ScrollView>
@@ -1296,7 +1460,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                   setShowVoiceSubmenu(false);
                 }}
               >
-                <View style={StyleSheet.absoluteFill} />
+                <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,22,18,0.55)' }]} />
               </TouchableWithoutFeedback>
 
               <View style={[styles.attachMenuContainer, { bottom: Math.max(84, insets.bottom + 68), maxHeight: Math.max(100, height - insets.top - insets.bottom - 96) }]}>
@@ -1392,18 +1556,39 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                       >
                         <ChevronLeft size={18} color="#9CA3AF" style={{ marginRight: 6 }} />
                         <Text style={[styles.attachMenuText, { fontWeight: '700', flex: 1 }]}>
-                          Select Voice
+                          Voice settings
                         </Text>
                       </TouchableOpacity>
 
-                      {/* 3 Voice Options with Radio Button Selectors */}
+                      <View style={styles.setting}>
+                        <Text style={styles.settingLabel}>Quiet mode</Text>
+                        <Switch accessibilityLabel="Quiet mode" disabled={hideAmounts} value={silent} onValueChange={onQuiet} />
+                      </View>
+                      <View style={styles.setting}>
+                        <Text style={styles.settingLabel}>Hide amounts</Text>
+                        <Switch accessibilityLabel="Hide amounts in voice" value={hideAmounts} onValueChange={onPrivacy} />
+                      </View>
+                      <View style={styles.setting}>
+                        <Text style={styles.settingLabel}>Live captions</Text>
+                        <Switch accessibilityLabel="Live captions" value={liveCaptions} onValueChange={setLiveCaptions} />
+                      </View>
+                      <View style={styles.setting}>
+                        <Text style={styles.settingLabel}>Speak to interrupt</Text>
+                        <Switch accessibilityLabel="Speak to interrupt" value={allowInterruption} onValueChange={setAllowInterruption} />
+                      </View>
+                      <Text style={styles.settingHelp}>
+                        Captions send short speech clips to CediSmart. Speak to interrupt also uses the mic during replies. Headphones work best.
+                      </Text>
+                      {silent && <Text style={styles.settingHelp}>Sound and previews are off in quiet or private mode.</Text>}
+                      {/* Previewing never changes the selected voice. */}
                       {(['akosua', 'kwame', 'esi'] as VoicePersona[]).map((key) => {
                         const p = VOICE_PERSONAS[key];
                         const isSelected = voicePersona === key;
                         return (
+                          <View key={key} style={{ flexDirection: 'row', alignItems: 'center' }}>
                           <TouchableOpacity
-                            key={key}
-                            activeOpacity={0.7}
+                            accessibilityRole="radio" accessibilityState={{ checked: isSelected }}
+                            accessibilityLabel={p.name} activeOpacity={0.7}
                             onPress={() => {
                               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                               onPersona(key);
@@ -1411,7 +1596,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                               setShowAttachMenu(false);
                             }}
                             style={[
-                              styles.attachMenuItem,
+                              styles.attachMenuItem, { flex: 1 },
                               isSelected && {
                                 backgroundColor: 'rgba(74, 222, 128, 0.14)',
                                 borderRadius: 12,
@@ -1456,6 +1641,12 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                               </Text>
                             </View>
                           </TouchableOpacity>
+                          {!silent && <TouchableOpacity onPress={() => void previewVoice(key)} style={styles.transcriptToggle}
+                            accessibilityRole="button" accessibilityLabel={preview === key ? 'Stop preview' : `Preview ${p.name}`}>
+                            {preview !== key ? <Volume2 size={19} color="#cbffea" /> : loadingPreview ?
+                              <ActivityIndicator color="#cbffea" /> : <Square color="#cbffea" size={16} />}
+                          </TouchableOpacity>}
+                          </View>
                         );
                       })}
                     </>
@@ -1475,7 +1666,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
                     <View style={styles.attachPreviewChip}>
                       <Paperclip size={13} color="#10B981" />
                       <Text style={styles.attachPreviewText} numberOfLines={1}>
-                        {attachedImage.name || 'Attached Media'}
+                        {hideAmounts ? 'Attachment hidden' : attachedImage.name || 'Attached Media'}
                       </Text>
                       <TouchableOpacity
                         onPress={() => setAttachedImage(null)}
@@ -1632,11 +1823,14 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#FFFFFF',
   },
+  setting: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44, paddingHorizontal: 8 },
+  settingLabel: { flexShrink: 1, color: '#fff', fontSize: 15, fontWeight: '500' },
+  settingHelp: { color: '#bddbd2', fontSize: 12, lineHeight: 17, margin: 8 },
   attachMenuContainer: {
     position: 'absolute',
     left: 16,
     zIndex: 999,
-    width: 232,
+    width: 304, maxWidth: '92%',
     borderRadius: 26,
     overflow: 'hidden',
     borderWidth: 1,
@@ -1650,7 +1844,7 @@ const styles = StyleSheet.create({
   attachMenuBlur: {
     padding: 8,
     flexShrink: 1,
-    backgroundColor: 'rgba(4, 49, 41, 0.96)',
+    backgroundColor: '#043129',
   },
   attachMenuItem: {
     flexDirection: 'row',
