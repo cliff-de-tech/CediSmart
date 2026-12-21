@@ -2038,7 +2038,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
           )}
 
           {/* Tracked Financial Accounts Section */}
-          {matchesSearch('tracked accounts', 'momo', 'mobile money', 'bank', 'cash', 'wallet', 'add account', 'manage') && (
+          {matchesSearch('tracked accounts', 'momo', 'mobile money', 'bank', 'cash', 'wallet', 'add account', 'manage', 'sms', 'auto-sync', 'sync') && (
           <View className="mt-4">
             <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest mb-3 ml-1`}>Tracked Accounts & MoMo</Text>
             <SettingsGroup>
@@ -2046,12 +2046,17 @@ const SettingsScreen = ({ navigation, route }: any) => {
                 icon={Landmark} 
                 title="Cash, MoMo & Bank Accounts" 
                 onPress={() => navigation.navigate('Accounts')} 
-                isLast
               >
                 <Text className={`font-bold text-base ${isLinked ? 'text-success' : isDark ? 'text-dark-charcoal' : 'text-charcoal'}`}>
                   {isLinked ? 'Manage' : 'Add Account'}
                 </Text>
               </SettingItem>
+              <SettingItem
+                icon={MessageSquare}
+                title="SMS Auto-Sync"
+                onPress={() => navigation.navigate('Accounts', { openSmsSync: true })}
+                isLast
+              />
             </SettingsGroup>
           </View>
           )}

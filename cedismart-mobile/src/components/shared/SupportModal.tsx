@@ -15,7 +15,6 @@ import {
   Clipboard,
   Image,
   Linking,
-  PermissionsAndroid,
   StyleSheet,
   Keyboard,
   PanResponder,
@@ -216,7 +215,7 @@ export const OFFLINE_HELP_GUIDES = [
   },
   {
     title: 'Mobile Money Auto-Sync',
-    summary: 'On Android, grant SMS reading permission in Accounts. On iPhone, configure an Apple Shortcuts message automation.',
+    summary: 'On Android, open SMS Auto-Sync in Accounts to set up new MoMo alerts. On iPhone, configure an Apple Shortcuts message automation.',
   },
   {
     title: 'Offline Mode & Queue',
@@ -1133,43 +1132,12 @@ export const SupportModal: React.FC<SupportModalProps> = ({
     if (action === 'GENERATE_MOMO_KEY') {
       const webhookUrl = 'https://api.cedismart.com/api/v1/transactions/sms-webhook';
       if (Platform.OS === 'android') {
-        Alert.alert(
-          '⚡ Configure MoMo Auto-Sync',
-          'Would you like to grant Android background SMS permissions now, or copy your Webhook Auth Key?',
-          [
-            {
-              text: '🤖 Grant Android SMS Permission',
-              onPress: async () => {
-                try {
-                  const granted = await PermissionsAndroid.requestMultiple([
-                    PermissionsAndroid.PERMISSIONS.RECEIVE_SMS,
-                    PermissionsAndroid.PERMISSIONS.READ_SMS,
-                  ]);
-                  if (
-                    granted['android.permission.RECEIVE_SMS'] === PermissionsAndroid.RESULTS.GRANTED &&
-                    granted['android.permission.READ_SMS'] === PermissionsAndroid.RESULTS.GRANTED
-                  ) {
-                    Alert.alert('Success!', 'Background MoMo SMS Auto-Sync is now active on your Android device.');
-                  }
-                } catch {}
-              },
-            },
-            {
-              text: '🔑 Copy Auth Key',
-              onPress: async () => {
-                const token = await SecureStore.getItemAsync('access_token');
-                if (token) {
-                  Clipboard.setString(`Bearer ${token}`);
-                  Alert.alert('Copied!', 'Your Bearer Auth Key is copied to your clipboard.');
-                } else {
-                  Clipboard.setString(webhookUrl);
-                  Alert.alert('Copied!', 'Webhook URL copied to clipboard.');
-                }
-              },
-            },
-            { text: 'Cancel', style: 'cancel' },
-          ]
-        );
+        if (supportType === 'auth') {
+          Alert.alert('Sign in first', 'After signing in, open Settings → SMS Auto-Sync.');
+          return;
+        }
+        onClose();
+        nav.navigate('Accounts', { openSmsSync: true });
       } else {
         Alert.alert(
           '🍎 iOS MoMo Auto-Sync Helper',

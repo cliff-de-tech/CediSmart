@@ -3,7 +3,7 @@ import { GlassSheetBackground } from '../../components/glass/GlassSheetBackgroun
 import { GlassButton } from '../../components/glass/GlassButton';
 import { GlassSurface } from '../../components/glass/GlassSurface';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { View, Text, TouchableOpacity, ActivityIndicator, Alert, TextInput, ScrollView, Modal, RefreshControl, Platform, PermissionsAndroid, Clipboard, Linking, NativeModules, Image, StyleSheet } from 'react-native';
+import { View, Text, TouchableOpacity, ActivityIndicator, Alert, TextInput, ScrollView, Modal, RefreshControl, Platform, Clipboard, Linking, Image, StyleSheet } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { BottomSheetBackdrop, BottomSheetScrollView } from '@gorhom/bottom-sheet';
@@ -13,9 +13,8 @@ import * as Haptics from 'expo-haptics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useThemeStore } from '../../stores/themeStore';
 import { useAuthStore } from '../../stores/authStore';
-import { configureWalletSync, useWalletStatus, showWalletStatus } from '../../services/walletSync';
-import { requestNotificationPermissions } from '../../utils/notifications';
-import apiClient, { getActiveTokens } from '../../api/client';
+import { AndroidSmsSetup } from './AndroidSmsSetup';
+import apiClient from '../../api/client';
 import { formatGHS } from '../../utils/currency';
 import { CoinBackground } from '../../components/shared/CoinBackground';
 import { SupportModal } from '../../components/shared/SupportModal';
@@ -113,7 +112,7 @@ const maskPhone = (phone?: string) => {
   return `${val.slice(0, 6)}****${val.slice(-3)}`;
 };
 
-const AccountsScreen = ({ navigation }: any) => {
+const AccountsScreen = ({ navigation, route }: any) => {
   const theme = useThemeStore((state) => state.theme);
   const isDark = theme === 'dark';
   const queryClient = useQueryClient();
@@ -195,7 +194,12 @@ const AccountsScreen = ({ navigation }: any) => {
     enabled: !!user?.id
   });
 
-  const syncStatus = useWalletStatus(state => state.message);
+  const syncEligible = user?.has_premium_access ?? (user?.is_premium || user?.is_trial_active);
+  useEffect(() => {
+    if (!route.params?.openSmsSync) return;
+    setShowSyncModal(true);
+    navigation.setParams({ openSmsSync: undefined });
+  }, [navigation, route.params?.openSmsSync]);
 
   const [refreshing, setRefreshing] = useState(false);
 
@@ -507,6 +511,24 @@ const AccountsScreen = ({ navigation }: any) => {
                 }}
               />
 
+              <TouchableOpacity
+                accessibilityRole="button"
+                onPress={() => setShowSyncModal(true)}
+                style={{ flexDirection: 'row', alignItems: 'center', padding: 16 }}
+              >
+                <View className={`w-11 h-11 rounded-full ${isDark ? 'bg-primary/20' : 'bg-primary/10'} items-center justify-center`} style={{ marginRight: 14 }}>
+                  <Zap size={22} color={isDark ? '#4ade80' : '#0A6E4A'} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text className={`font-bold text-base ${isDark ? 'text-white' : 'text-charcoal'}`}>SMS Auto-Sync</Text>
+                  <Text className={`text-xs mt-0.5 ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+                    {!syncEligible ? 'Requires Pro or an active trial' : isMomoLinked ? 'Manage incoming MoMo alerts' : 'Add a MoMo wallet to start'}
+                  </Text>
+                </View>
+                <ChevronRight size={20} color={isDark ? '#6B7280' : '#9CA3AF'} />
+              </TouchableOpacity>
+              <View style={{ height: StyleSheet.hairlineWidth, marginLeft: 70, backgroundColor: isDark ? '#ffffff18' : '#00000010' }} />
+
               {/* Bank Row */}
               <TouchableOpacity 
                 onPress={() => openLinkSheet('bank')}
@@ -771,55 +793,6 @@ const AccountsScreen = ({ navigation }: any) => {
                     </View>
                   );
                 })}
-                
-                {accounts?.some((acc: any) => acc.account_type === 'mobile_money') && (
-                  <GlassSurface solidFallback radius={26} elevated style={{ marginTop: 8, marginBottom: 24 }}>
-                    <View style={{ padding: 20, width: '100%' }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12, width: '100%' }}>
-                        <View
-                          className={`p-2.5 rounded-xl ${isDark ? 'bg-emerald-500/20' : 'bg-emerald-100'}`}
-                          style={{ marginRight: 12, flexShrink: 0 }}
-                        >
-                          <Zap size={20} color="#10B981" />
-                        </View>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text
-                            className={`font-headline font-black text-sm ${isDark ? 'text-white' : 'text-charcoal'}`}
-                            numberOfLines={1}
-                          >
-                            ⚡ Mobile Money SMS Auto-Sync
-                          </Text>
-                          <Text
-                            className={`font-body text-[11px] mt-0.5 ${isDark ? 'text-gray-300' : 'text-gray-600'}`}
-                            numberOfLines={2}
-                          >
-                            Auto-log transactions from SMS alerts
-                          </Text>
-                        </View>
-                      </View>
-                      <Text className={`font-body text-xs leading-5 mb-4 ${isDark ? 'text-gray-300' : 'text-gray-600'}`}>
-                        Keep your wallet records updated automatically when you receive MoMo SMS alerts.
-                      </Text>
-                      <TouchableOpacity 
-                        onPress={() => {
-                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                          setShowSyncModal(true);
-                        }}
-                        className="bg-primary py-3.5 px-4 rounded-2xl items-center justify-center active:opacity-90"
-                        style={{ width: '100%' }}
-                      >
-                        <Text
-                          className="text-white font-bold text-xs text-center"
-                          numberOfLines={1}
-                          adjustsFontSizeToFit
-                          minimumFontScale={0.85}
-                        >
-                          Configure SMS Auto-Sync (iOS / Android)
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  </GlassSurface>
-                )}
               </View>
             )}
           </View>
@@ -1203,7 +1176,7 @@ const AccountsScreen = ({ navigation }: any) => {
               </TouchableOpacity>
             </View>
 
-            {!(user?.has_premium_access ?? (user?.is_premium || user?.is_trial_active)) ? (
+            {!syncEligible ? (
               <View className="items-center py-10 px-4">
                 <View className={`w-16 h-16 rounded-full ${isDark ? 'bg-primary/20' : 'bg-primary/10'} items-center justify-center mb-4`}>
                   <Smartphone size={32} color={isDark ? '#4ade80' : '#16a34a'} />
@@ -1229,6 +1202,24 @@ const AccountsScreen = ({ navigation }: any) => {
                   <Text className="text-white font-headline font-bold text-sm">
                     Unlock Premium Features
                   </Text>
+                </TouchableOpacity>
+              </View>
+            ) : isLoading ? (
+              <ActivityIndicator color="#10B981" />
+            ) : !accounts ? (
+              <TouchableOpacity onPress={() => void refetch()} className="py-4">
+                <Text className={isDark ? 'text-white' : 'text-charcoal'}>Could not load wallets. Tap to retry.</Text>
+              </TouchableOpacity>
+            ) : !isMomoLinked ? (
+              <View>
+                <Text className={`text-sm leading-5 mb-4 ${isDark ? 'text-gray-300' : 'text-gray-600'}`}>
+                  Add a MoMo wallet for your network, then return to SMS Auto-Sync. New confirmations will be matched to that wallet.
+                </Text>
+                <TouchableOpacity
+                  onPress={() => { setShowSyncModal(false); openLinkSheet('momo'); }}
+                  className="bg-primary rounded-xl py-4 items-center"
+                >
+                  <Text className="text-white font-bold">Add MoMo Wallet</Text>
                 </TouchableOpacity>
               </View>
             ) : (
@@ -1382,67 +1373,21 @@ const AccountsScreen = ({ navigation }: any) => {
                       </View>
                     </View>
                   ) : (
-                    // --- Android Native Receiver ---
-                    <View className="space-y-6">
-                      <View className={`p-4 rounded-2xl flex-row ${isDark ? 'bg-emerald-500/10 border border-emerald-500/20' : 'bg-emerald-50 border border-emerald-100'}`}>
-                        <Info size={18} color="#10B981" className="mr-3 mt-0.5" />
-                        <Text className={`flex-1 font-body text-xs leading-5 ${isDark ? 'text-emerald-300' : 'text-emerald-800'}`}>
-                          CediSmart sends matching incoming MTN MoMo, Telecel Cash and AT Money confirmations to your CediSmart account. It does not scan your old inbox.
-                        </Text>
-                      </View>
-
-                      <View className="items-center py-6">
-                        <Smartphone size={60} color="#10B981" />
-                        <Text className={`font-headline font-black text-base mt-4 ${isDark ? 'text-white' : 'text-charcoal'}`}>
-                          Automated Background Listening
-                        </Text>
-                        <Text className={`text-xs text-center mt-1 px-4 leading-relaxed ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                          {syncStatus || 'Link one wallet per network. Android notifications can show sync results without displaying amounts.'}
-                        </Text>
-                      </View>
-
-                      <TouchableOpacity
-                        onPress={async () => {
-                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-                          try {
-                            if (!user || !accounts?.some(a => a.account_type === 'mobile_money')) {
-                              Alert.alert('Link a wallet first', 'Add a mobile money wallet for your network in Accounts.');
-                              return;
-                            }
-                            if (Platform.OS !== 'android' || !NativeModules.MomoSyncModule) {
-                              Alert.alert('Android build required', 'Install the CediSmart Android app to enable this feature.');
-                              return;
-                            }
-                            const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECEIVE_SMS);
-                            if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
-                              Alert.alert('Permission denied', 'Allow incoming SMS in Android settings to enable sync.');
-                              return;
-                            }
-                            const { refresh } = await getActiveTokens();
-                            const error = await configureWalletSync(user, refresh, apiClient.defaults.baseURL);
-                            if (error) {
-                              showWalletStatus(error);
-                              Alert.alert('Sync setup incomplete', error);
-                              return;
-                            }
-                            const notify = await requestNotificationPermissions().catch(() => false);
-                            showWalletStatus('Listening for new wallet confirmations.');
-                            Alert.alert('Wallet sync enabled', !NativeModules.MomoSyncModule.configure
-                              ? 'Check for updates to get the latest sender filters and sync notifications.'
-                              : notify ? 'Android will show sync results.' : 'Return here for sync results or allow notifications.');
-                          } catch (err) {
-                            Alert.alert('Error', 'Failed to request permissions.');
-                          }
-                        }}
-                        className="w-full py-4 bg-primary rounded-xl items-center justify-center shadow-lg shadow-primary/30 active:scale-[0.98]"
-                      >
-                        <Text className="text-white font-bold text-base">Grant SMS Permissions</Text>
-                      </TouchableOpacity>
-                    </View>
+                    <AndroidSmsSetup />
                   )}
                 </ScrollView>
               </>
             )}
+            <TouchableOpacity
+              onPress={() => {
+                setShowSyncModal(false);
+                navigation.navigate('AddTransaction', { openAiPaste: true });
+              }}
+              className="items-center pt-3 pb-2"
+              accessibilityRole="button"
+            >
+              <Text className={`font-bold text-sm ${isDark ? 'text-emerald-300' : 'text-primary'}`}>Import SMS manually</Text>
+            </TouchableOpacity>
           </GlassSurface>
         </View>
       </Modal>

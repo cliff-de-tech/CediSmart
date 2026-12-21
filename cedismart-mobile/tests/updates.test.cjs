@@ -122,3 +122,73 @@ test('logging out during a token exchange cannot re-enable wallet sync', async (
   await pending;
   assert.deepEqual(calls.slice(1), ['clear']);
 });
+
+function wallet({ post, allowed = false } = {}) {
+  const calls = [];
+  const sync = load('walletSync', {
+    'react-native': {
+      NativeModules: { MomoSyncModule: {
+        configure: () => calls.push('configure'), clearConfig: () => calls.push('clear'),
+      } },
+      PermissionsAndroid: { check: async key => {
+        assert.equal(key, 'incoming');
+        return allowed;
+      }, PERMISSIONS: { RECEIVE_SMS: 'incoming' } },
+      Platform: { OS: 'android' },
+    },
+    zustand: require('zustand'),
+    axios: { default: { post: async () => {
+      calls.push('exchange');
+      return post ? post() : { data: { user_id: 'owner', sms_token: 'scoped' } };
+    } } },
+  });
+  return {
+    calls, state: sync.useWalletStatus.getState,
+    check: () => sync.configureWalletSync({ id: 'owner' }, 'refresh', 'https://example.com'),
+    setPermission: value => { allowed = value; },
+  };
+}
+
+test('restricted SMS clears listening without contacting the server and recovers on return from Settings', async () => {
+  const w = wallet();
+  await w.check();
+  assert.deepEqual(w.calls, ['clear']);
+  assert.equal(w.state().permission, 'off');
+  assert.equal(w.state().connection, 'idle');
+  w.setPermission(true);
+  assert.equal(await w.check(), null);
+  assert.equal(w.state().permission, 'allowed');
+  assert.equal(w.state().connection, 'ready');
+  assert.equal(w.state().error, '');
+  assert.deepEqual(w.calls, ['clear', 'exchange', 'configure']);
+});
+
+test('foreground and setup button can finish the same permission grant together', async () => {
+  const w = wallet({ allowed: true });
+  assert.deepEqual(await Promise.all([w.check(), w.check()]), [null, null]);
+  assert.deepEqual(w.calls, ['exchange', 'configure']);
+  assert.equal(w.state().connection, 'ready');
+});
+
+test('revoking SMS permission invalidates an unfinished token exchange', async () => {
+  let finish;
+  const w = wallet({ allowed: true, post: () => new Promise(resolve => { finish = resolve; }) });
+  const pending = w.check();
+  await new Promise(resolve => setImmediate(resolve));
+  w.setPermission(false);
+  await w.check();
+  finish({ data: { user_id: 'owner', sms_token: 'scoped' } });
+  await pending;
+  assert.deepEqual(w.calls, ['exchange', 'clear']);
+  assert.equal(w.state().permission, 'off');
+  assert.equal(w.state().connection, 'idle');
+});
+
+test('expired sessions leave SMS permission intact and show a separate connection error', async () => {
+  const w = wallet({ allowed: true, post: () => { throw { response: { status: 401 } }; } });
+  await w.check();
+  assert.equal(w.state().permission, 'allowed');
+  assert.equal(w.state().connection, 'error');
+  assert.match(w.state().error, /Sign in again/);
+  assert.deepEqual(w.calls, ['exchange']);
+});

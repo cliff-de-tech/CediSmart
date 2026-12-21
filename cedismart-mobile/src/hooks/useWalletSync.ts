@@ -34,8 +34,8 @@ export function useWalletSync() {
       const { refresh } = await getActiveTokens();
       if (!active) return;
       const error = await configureWalletSync(user, refresh, apiClient.defaults.baseURL);
-      if (!active) return;
-      const status = error || await receiver.getStatus?.();
+      if (!active || error) return;
+      const status = await receiver.getStatus?.();
       if (active && status) showWalletStatus(status);
     };
     const start = () => {
