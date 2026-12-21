@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
+import { toByteArray } from 'base64-js';
 import { NavigationContainer } from '@react-navigation/native';
 import * as SecureStore from 'expo-secure-store';
 import { View, ActivityIndicator, AppState, AppStateStatus, Platform } from 'react-native';
@@ -17,11 +18,8 @@ function decodeJwtSub(token: string): string | null {
     if (parts.length < 2) return null;
     const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
     const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
-    if (typeof globalThis.atob === 'function') {
-      const payload = JSON.parse(globalThis.atob(padded));
-      return typeof payload?.sub === 'string' ? payload.sub : null;
-    }
-    return null;
+    const payload = JSON.parse(new TextDecoder().decode(toByteArray(padded)));
+    return typeof payload?.sub === 'string' ? payload.sub : null;
   } catch {
     return null;
   }
@@ -32,24 +30,21 @@ function resolveInstantUser(
   cachedUserStr: string | null,
   savedAccountsStr: string | null
 ): User | null {
+  const jwtUserId = decodeJwtSub(accessToken);
   if (cachedUserStr) {
     try {
       const parsed = JSON.parse(cachedUserStr);
-      if (parsed && parsed.id) {
+      if (parsed?.id && parsed.id === jwtUserId) {
         return parsed as User;
       }
     } catch {}
   }
 
-  const jwtUserId = decodeJwtSub(accessToken);
-
   if (savedAccountsStr) {
     try {
       const list: SavedAccount[] = JSON.parse(savedAccountsStr);
       if (Array.isArray(list) && list.length > 0) {
-        const matched =
-          (jwtUserId ? list.find((a) => a.id === jwtUserId) : null) ||
-          list[list.length - 1];
+        const matched = list.find(a => a.id === jwtUserId);
         if (matched && matched.id) {
           return {
             id: matched.id,
@@ -190,16 +185,20 @@ const RootNavigator = () => {
 
   useEffect(() => {
     const revalidateInBackground = async () => {
+      const initialUser = useAuthStore.getState().user;
       const attempts = [10000, 25000];
       for (let i = 0; i < attempts.length; i++) {
         try {
           const response = await apiClient.get('/users/me', {
             timeout: attempts[i],
           });
-          await AsyncStorage.setItem('cached_user_profile', JSON.stringify(response.data)).catch(() => {});
+          // A save, logout or account switch can finish before this cold-start request.
+          if (initialUser !== useAuthStore.getState().user) return;
+          if (initialUser && initialUser.id !== response.data.id) return;
           login(response.data);
           return;
         } catch (err: any) {
+          if (initialUser !== useAuthStore.getState().user) return;
           const status = err?.response?.status;
           if (status === 401 || status === 403) {
             await SecureStore.deleteItemAsync('access_token').catch(() => {});

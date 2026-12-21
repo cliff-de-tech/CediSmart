@@ -211,7 +211,6 @@ const LoginScreen = ({ navigation }: any) => {
       return apiClient.post('/auth/login', data);
     },
     onSuccess: async (response, variables) => {
-      console.log('[Login API] Login success:', response.data);
       const { access_token, refresh_token, user } = response.data;
       
       // Store session tokens using the active session helper

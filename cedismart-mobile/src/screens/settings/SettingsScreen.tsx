@@ -9,7 +9,6 @@ import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useFocusEffect } from '@react-navigation/native';
 import * as WebBrowser from 'expo-web-browser';
 import { useAuthStore } from '../../stores/authStore';
 import { useOfflineStore } from '../../stores/offlineStore';
@@ -26,7 +25,7 @@ import { BottomSheetBackdrop, BottomSheetScrollView, BottomSheetTextInput } from
 import BottomSheet from '../../components/shared/AppBottomSheet';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-import * as ImagePicker from 'expo-image-picker';
+import { useProfilePhoto } from '../../hooks/useProfilePhoto';
 import NetInfo from '@react-native-community/netinfo';
 import * as Updates from 'expo-updates';
 import { appVersion, checkForUpdates, updateMode } from '../../services/appUpdates';
@@ -182,64 +181,12 @@ const SettingsScreen = ({ navigation, route }: any) => {
   const [isBiometricEnabled, setIsBiometricEnabled] = useState(false);
   const [isEditingName, setIsEditingName] = useState(false);
   const [newName, setNewName] = useState(user?.full_name || '');
-  const [userAvatarUri, setUserAvatarUri] = useState<string>(DEFAULT_AVATAR_URL);
   const [isViewingProfilePhoto, setIsViewingProfilePhoto] = useState(false);
   const profileDetailSheetRef = useRef<BottomSheet>(null);
   const nameInputRef = useRef<any>(null);
 
-  const pickProfileImage = async () => {
-    try {
-      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert('Permission Denied', 'Camera roll permissions are required to pick a profile image.');
-        return;
-      }
-
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.6,
-        base64: true,
-      });
-
-      if (!result.canceled && result.assets && result.assets.length > 0) {
-        const asset = result.assets[0];
-        const selectedUri = asset.base64
-          ? `data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}`
-          : asset.uri;
-        setUserAvatarUri(selectedUri);
-        if (user?.id) {
-          await AsyncStorage.setItem(`user_avatar_${user.id}`, selectedUri);
-          apiClient.patch('/users/me', { avatar_url: selectedUri }).catch(() => {});
-        }
-      }
-    } catch (error) {
-      Alert.alert('Error', 'An error occurred while picking the image.');
-    }
-  };
-
-  const handleProfileAvatarPress = () => {
-    Alert.alert(
-      'Profile Photo',
-      'Choose an action for your profile picture.',
-      [
-        { text: 'View Photo', onPress: () => setIsViewingProfilePhoto(true) },
-        { text: 'Change Photo', onPress: pickProfileImage },
-        {
-          text: 'Remove Photo',
-          style: 'destructive',
-          onPress: async () => {
-            setUserAvatarUri(DEFAULT_AVATAR_URL);
-            if (user?.id) {
-              await AsyncStorage.removeItem(`user_avatar_${user.id}`);
-            }
-          },
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
-  };
+  const { uri, open: handleProfileAvatarPress } = useProfilePhoto(() => setIsViewingProfilePhoto(true));
+  const userAvatarUri = uri || DEFAULT_AVATAR_URL;
 
   // Apple-Style Search & 2-Stage Dynamic Scroll Choreography
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('');
@@ -468,34 +415,6 @@ const SettingsScreen = ({ navigation, route }: any) => {
     if (!accounts) return false;
     return accounts.some(acc => acc.account_type === 'bank' || acc.account_type === 'mobile_money');
   }, [accounts]);
-
-  // Sync latest user profile & avatar on screen focus to keep trial days, subscription & photo fresh
-  useFocusEffect(
-    useCallback(() => {
-      let isMounted = true;
-      if (user?.id) {
-        AsyncStorage.getItem(`user_avatar_${user.id}`)
-          .then((uri) => {
-            if (isMounted) {
-              setUserAvatarUri(uri || DEFAULT_AVATAR_URL);
-            }
-          })
-          .catch(() => {});
-      }
-      apiClient.get('/users/me')
-        .then((res) => {
-          if (isMounted && res.data) {
-            updateUser(res.data);
-          }
-        })
-        .catch(() => {
-          // Offline or network error — silent catch
-        });
-      return () => {
-        isMounted = false;
-      };
-    }, [updateUser, user?.id])
-  );
 
   // Load KYC state and saved accounts on mount
   useEffect(() => {
@@ -3133,9 +3052,9 @@ const SettingsScreen = ({ navigation, route }: any) => {
             {/* Current Active Account Info */}
             <View className={`w-full ${isDark ? 'bg-[#222a23] border-primary/20' : 'bg-primary/5 border-primary/10'} p-4 rounded-2xl border flex-row items-center mb-6`}>
               <View className="w-10 h-10 rounded-full bg-primary items-center justify-center mr-3 overflow-hidden">
-                {user?.id && accountAvatars[user?.phone || ''] ? (
+                {uri ? (
                   <Image 
-                    source={{ uri: accountAvatars[user?.phone || ''] }} 
+                    source={{ uri }}
                     style={{ width: '100%', height: '100%' }}
                     resizeMode="cover"
                   />

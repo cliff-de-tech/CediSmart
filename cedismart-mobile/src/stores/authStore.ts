@@ -16,6 +16,8 @@ export interface User {
   phone: string;
   full_name?: string;
   email?: string;
+  avatar_url?: string | null;
+  avatar_initialized?: boolean;
   currency: string;
   is_premium: boolean;
   trial_started_at?: string;
@@ -122,6 +124,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       const listStr = await AsyncStorage.getItem('saved_accounts_list');
       const list: SavedAccount[] = listStr ? JSON.parse(listStr) : [];
+      const removed = list.find(acc => acc.phone === phone);
+      if (removed?.id) await AsyncStorage.removeItem(`user_avatar_${removed.id}`).catch(() => {});
       const updated = list.filter((acc) => acc.phone !== phone);
       await AsyncStorage.setItem('saved_accounts_list', JSON.stringify(updated));
       set({ savedAccounts: updated });
@@ -135,6 +139,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       // If removed account was the currently active user, log out
       const currentUser = get().user;
       if (currentUser && currentUser.phone === phone) {
+        await AsyncStorage.removeItem('cached_user_profile').catch(() => {});
         await SecureStore.deleteItemAsync('active_session_phone').catch(() => {});
         await SecureStore.deleteItemAsync('access_token').catch(() => {});
         await SecureStore.deleteItemAsync('refresh_token').catch(() => {});

@@ -192,3 +192,79 @@ test('expired sessions leave SMS permission intact and show a separate connectio
   assert.match(w.state().error, /Sign in again/);
   assert.deepEqual(w.calls, ['exchange']);
 });
+
+function photos({ cached, get, patch }) {
+  const state = {
+    user: { id: 'owner' },
+    updateUser(fields) { state.user = { ...state.user, ...fields }; },
+  };
+  const files = new Map(cached ? [['user_avatar_owner', cached]] : []);
+  const service = load('profilePhoto', {
+    '@react-native-async-storage/async-storage': { default: {
+      getItem: async key => files.get(key),
+      setItem: async (key, value) => files.set(key, value),
+      removeItem: async key => files.delete(key),
+    } },
+    '../api/client': { default: { get, patch } },
+    '../stores/authStore': { useAuthStore: { getState: () => state } },
+  });
+  return { ...service, files, state };
+}
+
+const snapshot = url => ({ data: { id: 'owner', avatar_url: url, avatar_initialized: true } });
+
+test('a new phone reads the cloud thumbnail and clears its offline copy on remote removal', async () => {
+  let remote = 'data:image/jpeg;base64,AAA';
+  const p = photos({ get: async () => snapshot(remote) });
+  await p.refreshProfile('owner');
+  assert.equal(p.state.user.avatar_url, remote);
+  assert.equal(p.files.get('user_avatar_owner'), remote);
+  remote = null;
+  await p.refreshProfile('owner');
+  assert.equal(p.state.user.avatar_url, null);
+  assert.equal(p.files.size, 0);
+});
+
+test('only a previously unset profile receives a conditional migration of the old local image', async () => {
+  const cached = 'data:image/jpeg;base64,ABC';
+  const p = photos({ cached, get: async () => ({ data: { id: 'owner', avatar_initialized: false } }),
+    patch: async (path, body) => {
+      assert.equal(path, '/users/me');
+      assert.equal(body.avatar_owner_id, 'owner');
+      assert.equal(body.avatar_if_missing, true);
+      assert.equal(body.avatar_url, cached);
+      return snapshot('thumbnail');
+    },
+  });
+  await p.refreshProfile('owner');
+  assert.equal(p.state.user.avatar_url, 'thumbnail');
+  assert.equal(p.files.get('user_avatar_owner'), 'thumbnail');
+});
+
+test('a failed save preserves the previous photo, and a late response cannot change another account', async () => {
+  const p = photos({ get: async () => snapshot('old'), patch: async () => { throw Error('offline'); } });
+  await p.refreshProfile('owner');
+  await assert.rejects(p.saveProfilePhoto('owner', 'new'), /offline/);
+  assert.equal(p.state.user.avatar_url, 'old');
+  assert.equal(p.files.get('user_avatar_owner'), 'old');
+  let finish;
+  const q = photos({ patch: () => new Promise(resolve => { finish = resolve; }) });
+  const pending = q.saveProfilePhoto('owner', 'new');
+  q.state.user = { id: 'other' };
+  finish(snapshot('new'));
+  await pending;
+  assert.equal(q.state.user.avatar_url, undefined);
+  assert.equal(q.files.size, 0);
+});
+
+test('a slow profile refresh cannot undo a confirmed photo change', async () => {
+  let finish;
+  const p = photos({ get: () => new Promise(resolve => { finish = resolve; }), patch: async () => snapshot('new') });
+  const pending = p.refreshProfile('owner');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await p.saveProfilePhoto('owner', 'new'), true);
+  finish(snapshot('old'));
+  await pending;
+  assert.equal(p.state.user.avatar_url, 'new');
+  assert.equal(p.files.get('user_avatar_owner'), 'new');
+});

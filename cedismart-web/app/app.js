@@ -25,7 +25,7 @@ const state = {
   aiLanguage: 'english',
   aiMessages: [],
   user: null,
-  avatarUrl: localStorage.getItem('cedismart_avatar_url') || DEFAULT_AVATAR_URL,
+  avatarUrl: DEFAULT_AVATAR_URL,
   accounts: [],
   categories: [],
   transactions: [],
@@ -169,13 +169,12 @@ function getTxnCategoryName(txn) {
   );
 }
 
+let photoRevision = 0;
+let savingPhoto = false;
+
 function updateAvatarElements(url) {
-  const resolved = url || DEFAULT_AVATAR_URL;
+  const resolved = /^data:image\/(jpeg|png|webp);base64,/i.test(url) ? url : DEFAULT_AVATAR_URL;
   state.avatarUrl = resolved;
-  localStorage.setItem('cedismart_avatar_url', resolved);
-  if (state.user?.id) {
-    localStorage.setItem(`user_avatar_${state.user.id}`, resolved);
-  }
   ['sidebar-avatar-img', 'header-avatar-img', 'settings-avatar-img'].forEach((id) => {
     const img = document.getElementById(id);
     if (img) {
@@ -187,6 +186,59 @@ function updateAvatarElements(url) {
     }
   });
 }
+
+function displayProfilePhoto(profile) {
+  if (profile.id !== state.user?.id) return;
+  state.user.avatar_url = profile.avatar_url || null;
+  updateAvatarElements(profile.avatar_url);
+  // Older versions shared one photo across accounts. Never import that cache.
+  localStorage.removeItem('cedismart_avatar_url');
+  localStorage.removeItem(`user_avatar_${profile.id}`);
+}
+
+async function refreshPhoto() {
+  if (!state.user || savingPhoto || document.hidden) return;
+  const version = ++photoRevision;
+  try {
+    const profile = await apiFetch('/users/me', { cache: 'no-store' });
+    if (version === photoRevision) displayProfilePhoto(profile);
+  } catch {
+    // Leave the current photo visible if the connection drops.
+  }
+}
+
+async function savePhoto(file) {
+  const owner = state.user?.id;
+  if (!owner || savingPhoto) return;
+  savingPhoto = true;
+  const version = ++photoRevision;
+  const input = document.getElementById('avatar-upload-input');
+  const reset = document.getElementById('avatar-reset-btn');
+  input.disabled = reset.disabled = true;
+  try {
+    const photo = file ? await compressAvatarImage(file) : '';
+    if (version !== photoRevision || state.user?.id !== owner) return;
+    const profile = await apiFetch('/users/me', {
+      method: 'PATCH',
+      body: JSON.stringify({ avatar_url: photo, avatar_owner_id: owner }),
+    });
+    if (version !== photoRevision || state.user?.id !== owner) return;
+    if (profile.id !== owner || !profile.avatar_initialized || Boolean(profile.avatar_url) !== Boolean(photo)) {
+      throw new Error('Could not confirm the update. Try again.');
+    }
+    displayProfilePhoto(profile);
+    showToast(file ? 'Profile photo saved to your account.' : 'Profile photo removed from your account.');
+  } catch (error) {
+    if (version === photoRevision) showToast(error.message || 'Could not save photo.', 'error');
+  } finally {
+    savingPhoto = false;
+    input.disabled = reset.disabled = false;
+    input.value = '';
+  }
+}
+
+window.addEventListener('focus', refreshPhoto);
+document.addEventListener('visibilitychange', refreshPhoto);
 
 const formatDate = (dateStr) => {
   if (!dateStr) return '—';
@@ -374,7 +426,9 @@ async function handleLogin(e) {
 
 async function fetchUserProfile() {
   try {
-    const user = await apiFetch('/users/me');
+    const version = photoRevision;
+    const user = await apiFetch('/users/me', { cache: 'no-store' });
+    if (!state.token || (state.user && user.id !== state.user.id)) return;
     state.user = user;
 
     const displayName = user.full_name || 'CediSmart Member';
@@ -401,19 +455,7 @@ async function fetchUserProfile() {
     if (emailInput) emailInput.value = user.email || '';
     if (escPhone && displayPhone) escPhone.value = displayPhone;
 
-    const localAvatar =
-      localStorage.getItem(`user_avatar_${user.id}`) ||
-      localStorage.getItem('cedismart_avatar_url');
-    const resolvedAvatar = user.avatar_url || localAvatar || DEFAULT_AVATAR_URL;
-    updateAvatarElements(resolvedAvatar);
-
-    // If user had a local custom avatar not yet synced to backend, sync it silently
-    if (!user.avatar_url && localAvatar && localAvatar !== DEFAULT_AVATAR_URL) {
-      apiFetch('/users/me', {
-        method: 'PATCH',
-        body: JSON.stringify({ avatar_url: localAvatar }),
-      }).catch(() => {});
-    }
+    if (!savingPhoto && version === photoRevision) displayProfilePhoto(user);
   } catch (error) {
     console.error('Failed to fetch user profile:', error);
     logoutUser();
@@ -431,6 +473,8 @@ function logoutUser() {
 
   state.token = null;
   state.refreshToken = null;
+  photoRevision++;
+  updateAvatarElements(null);
   state.user = null;
   state.accounts = [];
   state.categories = [];
@@ -2216,36 +2260,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // 6. Settings Profile, Avatar & Feedback Forms
-  document.getElementById('avatar-upload-input')?.addEventListener('change', async (e) => {
+  document.getElementById('avatar-upload-input')?.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const dataUrl = await compressAvatarImage(file);
-      updateAvatarElements(dataUrl);
-      await apiFetch('/users/me', {
-        method: 'PATCH',
-        body: JSON.stringify({ avatar_url: dataUrl }),
-      });
-      showToast('Profile photo updated and synced!');
-    } catch (err) {
-      showToast(`Photo update failed: ${err.message}`, 'error');
-    } finally {
-      e.target.value = '';
-    }
+    if (file) void savePhoto(file);
   });
-
-  document.getElementById('avatar-reset-btn')?.addEventListener('click', async () => {
-    try {
-      updateAvatarElements(DEFAULT_AVATAR_URL);
-      await apiFetch('/users/me', {
-        method: 'PATCH',
-        body: JSON.stringify({ avatar_url: DEFAULT_AVATAR_URL }),
-      });
-      showToast('Profile photo reset to default.');
-    } catch (err) {
-      showToast(`Reset failed: ${err.message}`, 'error');
-    }
-  });
+  document.getElementById('avatar-reset-btn')?.addEventListener('click', () => void savePhoto(null));
 
   document.getElementById('profile-update-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();

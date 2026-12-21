@@ -6,7 +6,7 @@ import { useGlassTabBarMetrics } from '../../components/glass/useGlassTabBarMetr
 import { View, Text, TouchableOpacity, ActivityIndicator, FlatList, ScrollView, Image, Dimensions, Linking, Alert, TextInput, Modal, RefreshControl, Keyboard, TouchableWithoutFeedback, StyleSheet, AppState, Clipboard, LayoutAnimation, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as ImagePicker from 'expo-image-picker';
+import { useProfilePhoto } from '../../hooks/useProfilePhoto';
 import { useFocusEffect } from '@react-navigation/native';
 import { useAuthStore } from '../../stores/authStore';
 import { useThemeStore } from '../../stores/themeStore';
@@ -81,8 +81,9 @@ const DashboardScreen = ({ navigation }: any) => {
   const editDescInputRef = useRef<any>(null);
   const editDateInputRef = useRef<any>(null);
 
-  const [avatarUri, setAvatarUri] = useState<string>(DEFAULT_AVATAR_URL);
   const [isViewingPhoto, setIsViewingPhoto] = useState(false);
+  const { uri, open: handleAvatarPress, refresh: refreshProfile } = useProfilePhoto(() => setIsViewingPhoto(true));
+  const avatarUri = uri || DEFAULT_AVATAR_URL;
   const [isKycVerified, setIsKycVerified] = useState(false);
   const [isSupportModalVisible, setIsSupportModalVisible] = useState(false);
   const [startFreshSupport, setStartFreshSupport] = useState(false);
@@ -357,6 +358,7 @@ const DashboardScreen = ({ navigation }: any) => {
     setRefreshing(true);
     try {
       await Promise.all([
+        refreshProfile(),
         refetchAccounts(),
         refetchSummary(),
         refetchTransactions(),
@@ -611,13 +613,6 @@ const DashboardScreen = ({ navigation }: any) => {
         refetchTransactions();
         refetchBudgets();
         refetchAllTransactions();
-        AsyncStorage.getItem(`user_avatar_${user.id}`).then((uri) => {
-          if (uri) {
-            setAvatarUri(uri);
-          } else {
-            setAvatarUri(DEFAULT_AVATAR_URL);
-          }
-        });
         AsyncStorage.getItem(`kyc_verified_${user.id}`).then((val) => {
           setIsKycVerified(val === 'true');
         });
@@ -820,60 +815,6 @@ const DashboardScreen = ({ navigation }: any) => {
     }
     profileSheetRef.current?.close();
     logout();
-  };
-
-  const pickImage = async () => {
-    try {
-      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert('Permission Denied', 'Camera roll permissions are required to pick a profile image.');
-        return;
-      }
-
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.6,
-        base64: true,
-      });
-
-      if (!result.canceled && result.assets && result.assets.length > 0) {
-        const asset = result.assets[0];
-        const selectedUri = asset.base64
-          ? `data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}`
-          : asset.uri;
-        setAvatarUri(selectedUri);
-        if (user?.id) {
-          await AsyncStorage.setItem(`user_avatar_${user.id}`, selectedUri);
-          apiClient.patch('/users/me', { avatar_url: selectedUri }).catch(() => {});
-        }
-      }
-    } catch (error) {
-      Alert.alert('Error', 'An error occurred while picking the image.');
-    }
-  };
-
-  const handleAvatarPress = () => {
-    Alert.alert(
-      'Profile Photo',
-      'Choose an action for your profile picture.',
-      [
-        { text: 'View Photo', onPress: () => setIsViewingPhoto(true) },
-        { text: 'Change Photo', onPress: pickImage },
-        { 
-          text: 'Remove Photo', 
-          style: 'destructive',
-          onPress: async () => {
-            setAvatarUri(DEFAULT_AVATAR_URL);
-            if (user?.id) {
-              await AsyncStorage.removeItem(`user_avatar_${user.id}`);
-            }
-          }
-        },
-        { text: 'Cancel', style: 'cancel' }
-      ]
-    );
   };
 
   const renderBackdrop = useCallback(
