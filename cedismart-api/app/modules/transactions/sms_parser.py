@@ -53,9 +53,19 @@ _ACTION = re.compile(
 )
 _REJECT = re.compile(
     r"\b(?:otp|one[ -]?time|verification code|security code|passcode|pin|failed|unsuccessful|"
-    r"pending|declined|cancelled|reversed|reversal|win|promo|bonus offer|eligible|loan|overdraft)\b",
+    r"pending|declined|cancelled|reversed|reversal|win|promo|bonus offer|eligible|loan|overdraft|"
+    r"received airtime)\b",
     re.I,
 )
+
+
+# Carriers append a generic fraud warning ("Never share your PIN or OTP..."). It must not make a
+# genuine confirmation look like a one-time-code message, so it is dropped before any checks.
+_FOOTER = re.compile(
+    r"\b(?:stay alert|never share your|do not share your|protect your personal)\b.*$", re.I
+)
+# Telecel Cash confirmations start with the numeric transaction ID instead of a label.
+_LEADING_ID = re.compile(r"^\s*(\d{10,20})\b")
 
 
 def _number(value: str) -> float:
@@ -63,10 +73,10 @@ def _number(value: str) -> float:
 
 
 def parse_sms(sender: str, body: str) -> ParsedSMS | None:
-    text = " ".join(body.split())
+    text = _FOOTER.sub("", " ".join(body.split())).strip()
     if not wallet_network(sender, sender=True) or _REJECT.search(text):
         return None
-    reference = _ID.search(text)
+    reference = _ID.search(text) or _LEADING_ID.match(text)
     action = _ACTION.search(text)
     if not reference or not action or not re.search(r"\d", reference[1]):
         return None
@@ -86,7 +96,8 @@ def parse_sms(sender: str, body: str) -> ParsedSMS | None:
     party = re.match(r" (?:made )?(?:to|at|from|by) ([^.(]+)", text[action.end() :], re.I)
     description = action["action"].capitalize()
     if party:
-        description += (" from " if income else " to ") + party[1].strip()
+        name = re.sub(r"\s+on\s+\d{4}-\d{2}-\d{2}.*$", "", party[1]).strip()
+        description += (" from " if income else " to ") + name
     return {
         "amount": amount,
         "fee": fee,

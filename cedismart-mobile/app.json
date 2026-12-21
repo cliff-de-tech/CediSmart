@@ -18,7 +18,7 @@
     },
     "android": {
       "package": "com.cedismart.app",
-      "versionCode": 2,
+      "versionCode": 3,
       "permissions": ["RECORD_AUDIO"],
       "adaptiveIcon": {
         "backgroundColor": "#0d631b",

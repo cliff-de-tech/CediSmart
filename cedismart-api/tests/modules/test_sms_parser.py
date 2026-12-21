@@ -120,3 +120,33 @@ def test_unsupported_confirmation_cannot_set_a_balance() -> None:
         "Your payment of GHS 5.00 is pending. Transaction ID: 1234.",
     ):
         assert parse_sms("ATMoney", body) is None
+
+
+def test_parse_telecel_received_with_leading_id_and_security_footer() -> None:
+    body = (
+        "0000015778165755 Confirmed. You have received GHS1.00 from 233509713076 - "
+        "HAGAR FRIMPONG on 2026-12-21 at 09:50:30. Your Telecel Cash balance is GHS1.78. "
+        "Reference: T. Stay alert. Never share your PIN or OTP with anyone or click "
+        "unknown links. Protect your personal information"
+    )
+    result = parse_sms("T-CASH", body)
+    assert result is not None
+    assert result["amount"] == 1.0
+    assert result["fee"] == 0.0
+    assert result["transaction_type"] == "income"
+    assert result["reference_id"] == "0000015778165755"
+    assert result["new_balance"] == 1.78
+    assert result["description"] == "Received from 233509713076 - HAGAR FRIMPONG"
+
+
+def test_security_footer_does_not_hide_a_real_one_time_code() -> None:
+    body = "Your OTP is 123456. You have received GHS 5.00. Transaction ID: 987654. Stay alert."
+    assert parse_sms("T-CASH", body) is None
+
+
+def test_received_airtime_is_not_a_wallet_transaction() -> None:
+    body = (
+        "0000015737290909 confirmed from 555. You have received airtime of GHS7.00 "
+        "from 233509713076 - HAGAR FRIMPONG on 2026-12-18 at 07:49:30."
+    )
+    assert parse_sms("T-CASH", body) is None
