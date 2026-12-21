@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
 from typing import Any, cast
@@ -12,6 +13,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.modules.support.live import gemini_stream
 from app.modules.support.models import SupportTicket
 from app.modules.support.schemas import ChatMessage
 
@@ -1142,10 +1144,13 @@ class SupportService:
         voice_persona: str = "akosua",
         auto_pilot: bool = False,
         deep_audit: bool = False,
+        user_id: UUID | None = None,
+        emit: Callable[[str], None] | None = None,
     ) -> str:
         """Generate a supportive assistant response using Gemini 2.5 Flash with automatic ChatGPT (gpt-4o-mini) fallback."""
         xray_block, user_obj = await SupportService.build_xray_telemetry(
             db=db,
+            user_id=user_id,
             phone=phone,
             device_diagnostics=device_diagnostics,
         )
@@ -1270,6 +1275,17 @@ class SupportService:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={settings.GEMINI_API_KEY}"
                 try:
                     async with httpx.AsyncClient(timeout=6.0) as client:
+                        if emit is not None:
+                            try:
+                                async with asyncio.timeout(18):
+                                    final_reply = await gemini_stream(
+                                        client, model_name, payload, emit
+                                    )
+                                if final_reply:
+                                    break
+                            except (httpx.HTTPError, ValueError, TimeoutError, TypeError, KeyError):
+                                # Reset only the provisional text. Never repeat ledger work.
+                                emit("")
                         response = await client.post(url, json=payload)
                         if response.status_code == 200:
                             resp_json = response.json()

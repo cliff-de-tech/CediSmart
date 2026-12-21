@@ -2,13 +2,16 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, status
+from fastapi.responses import StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.dependencies import CurrentUser
+from app.core.dependencies import CurrentUser, get_current_user
 from app.core.exceptions import AppException
 from app.core.security import decode_token
 from app.modules.auth.router import limiter
+from app.modules.support.live import CaptionRequest, caption, reply_events
 from app.modules.support.schemas import (
     ChatRequest,
     ChatResponse,
@@ -203,4 +206,31 @@ async def submit_feedback(
         message="Chale, thank you! Your feedback has been sent directly to the development team.",
         issue_number=issue_number,
         issue_url=issue_url,
+    )
+
+
+@router.post("/voice/captions")
+@limiter.limit("100/5minutes")
+async def voice_captions(request: Request, body: CaptionRequest) -> dict[str, str]:
+    return await caption(body)
+
+
+@router.post("/respond")
+@limiter.limit("30/15minutes")
+async def stream_support(
+    request: Request,
+    body: ChatRequest,
+    db: DBSession,
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
+    ],
+) -> StreamingResponse:
+    # Login help is public. Only the access token can select a financial account.
+    user_id = (
+        await get_current_user(credentials) if credentials and body.support_type != "auth" else None
+    )
+    return StreamingResponse(
+        reply_events(body, db, user_id),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
     )
