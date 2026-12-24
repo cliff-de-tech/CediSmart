@@ -324,7 +324,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
   const [isUpgrading, setIsUpgrading] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
 
-  const { progress, pending: isUpdatePending, active, checking } = useUpdateProgress();
+  const { progress, pending: isUpdatePending, active, checking, apkReady } = useUpdateProgress();
   const updateBusy = isCheckingUpdate || active || checking;
   const handleCheckForUpdates = async () => {
     if (updateBusy) return;
@@ -2347,8 +2347,8 @@ const SettingsScreen = ({ navigation, route }: any) => {
               <SettingItem
                 icon={RefreshCw}
                 color={isDark ? '#4ade80' : '#0d631b'}
-                title="Check for Updates"
-                value={updateBusy ? 'Checking for updates…' : `v${appVersion} · Tap to check`}
+                title={apkReady ? "Install Update" : "Check for Updates"}
+                value={updateBusy ? 'Checking for updates…' : apkReady ? 'Download saved · Tap to install' : `v${appVersion} · Tap to check`}
                 onPress={updateBusy ? undefined : handleCheckForUpdates}
               >
                 {progress && (active || !updateBusy) && (

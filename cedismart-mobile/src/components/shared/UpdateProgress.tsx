@@ -11,6 +11,7 @@ export function useUpdateProgress() {
     active: ota.isDownloading || isApkUpdateBusy(apk),
     checking: ota.isChecking,
     pending: ota.isUpdatePending,
+    apkReady: apk.phase === 'ready' || apk.phase === 'installer-opened',
   };
 }
 

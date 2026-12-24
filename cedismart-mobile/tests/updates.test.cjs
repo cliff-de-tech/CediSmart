@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const ts = require('typescript');
+const crypto = require('node:crypto');
 
 function load(file, mocks) {
   const output = ts.transpileModule(fs.readFileSync('src/services/' + file + '.ts', 'utf8'), {
@@ -19,8 +20,10 @@ function load(file, mocks) {
   return exports;
 }
 
-const asset = code => ({ name: 'CediSmart-' + code + '.apk', digest: 'sha256:' + 'a'.repeat(64), state: 'uploaded' });
-function app({ channel = 'preview', installer, assets = [], offline = false, download } = {}) {
+const apkContents = Buffer.alloc(200, 7);
+const apkDigest = crypto.createHash('sha256').update(apkContents).digest('hex');
+const asset = code => ({ name: 'CediSmart-' + code + '.apk', digest: 'sha256:' + apkDigest, state: 'uploaded' });
+function app({ channel = 'preview', installer, assets = [], offline = false, download, files = new Map(), storage = new Map(), contents = apkContents } = {}) {
   const calls = [];
   const alerts = [];
   const updates = load('appUpdates', {
@@ -38,22 +41,48 @@ function app({ channel = 'preview', installer, assets = [], offline = false, dow
     },
     'expo-file-system/legacy': {
       cacheDirectory: 'file:///cache/',
+      documentDirectory: 'file:///documents/',
+      getInfoAsync: async uri => files.has(uri) ? { exists: true, isDirectory: false, size: files.get(uri).length } : { exists: false },
+      deleteAsync: async uri => files.delete(uri),
+      copyAsync: async ({ from, to }) => files.set(to, Buffer.from(files.get(from))),
       createDownloadResumable: (url, file, options, progress) => ({
         downloadAsync: async () => {
           calls.push('download');
-          return download ? download(progress) : { status: 200 };
+          const result = await (download ? download(progress) : { status: 200 });
+          if (result?.status === 200) files.set(file, Buffer.from(contents));
+          return result;
         },
       }),
     },
+    'expo-file-system': {
+      FileMode: { ReadOnly: 'r' },
+      File: class {
+        constructor(uri) { this.uri = uri; }
+        open() {
+          const data = files.get(this.uri);
+          let offset = 0;
+          return {
+            readBytes: async count => { const part = data.subarray(offset, offset + count); offset += part.length; return part; },
+            close() {},
+          };
+        }
+      },
+    },
+    '@noble/hashes/sha256': require('@noble/hashes/sha256'),
+    '@noble/hashes/utils': require('@noble/hashes/utils'),
     'expo-constants': { default: {} },
-    '@react-native-async-storage/async-storage': { default: { getItem: async () => null, setItem: async () => {} } },
+    '@react-native-async-storage/async-storage': { default: {
+      getItem: async key => storage.get(key) ?? null,
+      setItem: async (key, value) => storage.set(key, value),
+      removeItem: async key => storage.delete(key),
+    } },
     axios: { default: { get: async () => {
       calls.push('release');
       if (offline) throw new Error('offline');
       return { data: { assets } };
     } } },
   });
-  return { ...updates, calls, alerts };
+  return { ...updates, calls, alerts, files, storage };
 }
 
 test('only newer versioned APKs with a checksum on the fixed release are eligible', () => {
@@ -81,7 +110,7 @@ test('the installer receives the selected build and digest after user confirmati
   assert.equal(installed.length, 0);
   a.alerts[0][2][1].onPress();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(installed, [[4, 'a'.repeat(64)]]);
+  assert.deepEqual(installed, [[4, apkDigest]]);
 });
 
 test('native download publishes progress globally, verifies before installer launch, and ignores repeated checks', async () => {
@@ -171,6 +200,131 @@ test('installation permission and external browser handoff are not marked as act
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(browser.getApkUpdateStatus().phase, 'browser');
   assert.equal(browser.isApkUpdateBusy(browser.getApkUpdateStatus()), false);
+});
+
+const savedPath = 'file:///documents/cedismart-downloaded-update.apk';
+const nativePath = 'file:///cache/cedismart-update.apk';
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const press = a => a.alerts.findLast(alert => Array.isArray(alert[2]))[2][1].onPress();
+
+test('a blocked installation retains the verified APK even when Android deletes the native cache', async () => {
+  const files = new Map();
+  let attempt = 0;
+  const a = app({ files, assets: [asset(5)], installer: {
+    versionCode: 4, requestInstallPermission: async () => true,
+    install: async () => {
+      assert.deepEqual(files.get(nativePath), apkContents);
+      if (++attempt === 1) { files.delete(nativePath); throw new Error('Android blocked launch'); }
+    },
+  } });
+  await a.checkForUpdates(false); press(a); await flush();
+  assert.equal(a.getApkUpdateStatus().phase, 'ready');
+  assert.ok(files.has(savedPath));
+  assert.equal(files.has(nativePath), false);
+  await a.checkForUpdates(false);
+  assert.equal(a.alerts.at(-1)[2][1].text, 'Install Update');
+  press(a); await flush();
+  assert.equal(a.calls.filter(c => c === 'download').length, 1);
+  assert.equal(attempt, 2);
+  assert.equal(a.getApkUpdateStatus().phase, 'installer-opened');
+});
+
+test('saved installation can be retried offline after app restart and still requires consent', async () => {
+  const files = new Map(), storage = new Map();
+  let attempts = 0;
+  const installer = { versionCode: 4, requestInstallPermission: async () => true, install: async () => { attempts++; } };
+  const first = app({ files, storage, assets: [asset(5)], installer });
+  await first.automaticUpdateCheck(); press(first); await flush();
+  assert.equal(attempts, 1);
+  const restarted = app({ files, storage, offline: true, installer });
+  await restarted.automaticUpdateCheck();
+  assert.equal(restarted.getApkUpdateStatus().phase, 'ready');
+  assert.equal(attempts, 1);
+  await restarted.checkForUpdates(false);
+  assert.equal(restarted.alerts.at(-1)[2][1].text, 'Install Update');
+  press(restarted); await flush();
+  assert.equal(attempts, 2);
+  assert.equal(restarted.calls.includes('download'), false);
+});
+
+test('denied install permission on a retry keeps the previous download', async () => {
+  let allowed = true;
+  const a = app({ assets: [asset(5)], installer: {
+    versionCode: 4, requestInstallPermission: async () => allowed, install: async () => {},
+  } });
+  await a.checkForUpdates(false); press(a); await flush();
+  allowed = false;
+  await a.checkForUpdates(false); press(a); await flush();
+  assert.equal(a.getApkUpdateStatus().phase, 'ready');
+  assert.ok(a.files.has(savedPath));
+  assert.equal(a.calls.filter(c => c === 'download').length, 1);
+});
+
+test('a same-size corrupted saved APK cannot reach the native installer', async () => {
+  let attempts = 0;
+  const a = app({ assets: [asset(5)], installer: {
+    versionCode: 4, requestInstallPermission: async () => true, install: async () => { attempts++; },
+  } });
+  await a.checkForUpdates(false); press(a); await flush();
+  a.files.set(savedPath, Buffer.alloc(apkContents.length, 8));
+  await a.checkForUpdates(false); press(a); await flush();
+  assert.equal(attempts, 1);
+  assert.equal(a.files.has(savedPath), false);
+  assert.equal(a.getApkUpdateStatus().phase, 'error');
+  await a.checkForUpdates(false);
+  assert.equal(a.alerts.at(-1)[2][1].text, 'Download');
+});
+
+test('a corrupted or truncated download is not marked saved', async () => {
+  for (const contents of [Buffer.alloc(200, 8), Buffer.alloc(100, 7)]) {
+    const a = app({ assets: [{ ...asset(5), size: 200 }], contents, installer: {
+      versionCode: 4, requestInstallPermission: async () => true, install: async () => assert.fail('Invalid APK'),
+    } });
+    await a.checkForUpdates(false); press(a); await flush();
+    assert.equal(a.getApkUpdateStatus().phase, 'error');
+    assert.equal(a.files.has(savedPath), false);
+    assert.equal(a.storage.has('apk_downloaded_v1'), false);
+  }
+});
+
+test('missing, withdrawn or superseded saved APKs are not offered for installation', async () => {
+  const installer = { versionCode: 4, requestInstallPermission: async () => true, install: async () => {} };
+  for (const scenario of ['missing', 'withdrawn', 'superseded', 'checksum-changed', 'installed']) {
+    const first = app({ assets: [asset(5)], installer });
+    await first.checkForUpdates(false); press(first); await flush();
+    if (scenario === 'missing') first.files.delete(savedPath);
+    const assets = scenario === 'withdrawn' ? [] : scenario === 'superseded' ? [asset(6)] : scenario === 'checksum-changed' ?
+      [{ ...asset(5), digest: 'sha256:' + 'b'.repeat(64) }] : [asset(5)];
+    const next = app({ files: first.files, storage: first.storage, assets,
+      installer: scenario === 'installed' ? { ...installer, versionCode: 5 } : installer });
+    await next.checkForUpdates(false);
+    assert.notEqual(next.alerts.at(-1)[2]?.[1]?.text, 'Install Update');
+    assert.equal(next.files.has(savedPath), false);
+    assert.equal(next.storage.has('apk_downloaded_v1'), false);
+  }
+});
+
+test('a matching APK downloaded before the OTA is recovered without a second download', async () => {
+  const files = new Map([[nativePath, Buffer.from(apkContents)]]);
+  const a = app({ files, assets: [{ ...asset(5), size: apkContents.length }], installer: {
+    versionCode: 4, requestInstallPermission: async () => true, install: async () => {},
+  } });
+  await a.checkForUpdates(false);
+  assert.equal(a.alerts.at(-1)[2][1].text, 'Install Update');
+  press(a); await flush();
+  assert.equal(a.calls.includes('download'), false);
+  assert.ok(files.has(savedPath));
+  assert.equal(a.getApkUpdateStatus().phase, 'installer-opened');
+});
+
+test('a nonmatching legacy cache is never offered as a saved installer', async () => {
+  const files = new Map([[nativePath, Buffer.alloc(apkContents.length, 8)]]);
+  const a = app({ files, assets: [{ ...asset(5), size: apkContents.length }], installer: {
+    versionCode: 4, requestInstallPermission: async () => true, install: async () => assert.fail('No consent'),
+  } });
+  await a.checkForUpdates(false);
+  assert.equal(a.alerts.at(-1)[2][1].text, 'Download');
+  assert.equal(files.has(savedPath), false);
 });
 
 test('automatic checks are throttled and do not start APK downloads', async () => {
