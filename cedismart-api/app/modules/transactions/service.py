@@ -914,6 +914,7 @@ async def parse_and_log_sms(
     sms_text: str,
     db: AsyncSession,
     redis: aioredis.Redis,
+    received_at: datetime | None = None,
 ) -> Transaction:
     """Parse a transaction SMS and automatically record it in the ledger."""
     parsed = fast_parse_sms(sender, sms_text)
@@ -976,6 +977,23 @@ async def parse_and_log_sms(
             message="This wallet transaction has already been logged.",
         )
 
+    # A phone can deliver confirmations days later. Never rewind the provider
+    # balance over wallet activity recorded while this confirmation was offline.
+    now = datetime.now(UTC)
+    received = min(received_at.astimezone(UTC), now) if received_at and received_at.tzinfo else now
+    newer = (
+        await db.scalar(
+            select(Transaction.id)
+            .where(
+                Transaction.account_id == account.id,
+                Transaction.user_id == user_id,
+                Transaction.created_at > received,
+            )
+            .limit(1)
+        )
+        if received_at
+        else None
+    )
     tx_type = parsed["transaction_type"]
     category_name = "Mobile Money Received" if tx_type == "income" else "Other Expense"
     cat_obj = await db.scalar(
@@ -1010,7 +1028,7 @@ async def parse_and_log_sms(
         amount=parsed["amount"],
         transaction_type=parsed["transaction_type"],
         description=parsed["description"],
-        transaction_date=date.today(),
+        transaction_date=received.date(),
         notes=notes,
     )
     db.add(tx)
@@ -1046,7 +1064,7 @@ async def parse_and_log_sms(
             amount=parsed["fee"],
             transaction_type="expense",
             description="Mobile Money Fee",
-            transaction_date=date.today(),
+            transaction_date=received.date(),
             notes=f"Fee for transaction Ref: {ref_id}",
         )
         db.add(fee_tx)
@@ -1054,7 +1072,7 @@ async def parse_and_log_sms(
     await db.flush()
 
     # Zero is a valid closing balance. If absent, rely on the ledger delta.
-    if parsed["new_balance"] is not None:
+    if parsed["new_balance"] is not None and newer is None:
         current_balances = await _compute_balances(user_id, db, [account.id])
         curr_bal = current_balances.get(account.id, Decimal("0.00"))
 
@@ -1064,7 +1082,7 @@ async def parse_and_log_sms(
             account.opening_balance = Decimal(str(account.opening_balance)) + diff
             await db.flush()
 
-    await _invalidate_caches(user_id, date.today(), redis)
+    await _invalidate_caches(user_id, received.date(), redis)
 
     # Reload transaction
     stmt_reload = (

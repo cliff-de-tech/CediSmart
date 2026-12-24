@@ -178,6 +178,7 @@ class SMSParseResponse(BaseModel):
 
 
 class SMSWebhookRequest(BaseModel):
+    received_at: datetime | None = None
     sender: str = Field(..., min_length=1, max_length=50)
     message_body: str = Field(..., min_length=5, max_length=1000)
     phone: str = Field(default="", max_length=30)

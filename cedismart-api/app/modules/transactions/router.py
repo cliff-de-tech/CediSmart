@@ -351,6 +351,7 @@ async def sms_webhook(
         phone=payload.phone,
         sender=payload.sender,
         sms_text=payload.message_body,
+        received_at=payload.received_at,
         db=db,
         redis=redis,
     )

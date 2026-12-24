@@ -206,3 +206,26 @@ async def test_sms_ignores_untrusted_and_non_transaction_messages(
             json={"sender": sender, "message_body": text},
         )
         assert_error_response(resp, 422, "UNRECOGNIZED_SMS")
+
+
+async def test_late_confirmation_keeps_date_and_does_not_rewind_newer_activity(
+    client: AsyncClient, make_user
+) -> None:
+    _, _, headers = await _setup_momo(client, make_user)
+    path = "/api/v1/transactions/sms-webhook"
+    body = {
+        "sender": "MobileMoney",
+        "message_body": "You have received GHS 50.00 from Kojo Mensah (0241234567). Your new balance is GHS 150.00. Transaction ID: 194827189.",
+    }
+    assert (await client.post(path, json=body, headers=headers)).status_code == 201
+    late = {
+        "sender": "MobileMoney",
+        "received_at": "2025-01-02T22:03:00Z",
+        "message_body": "You have transferred GHS 20.00 to Kofi Owusu (0244112233). Fee charged: GHS 0.20. Your new balance is GHS 79.80. Transaction ID: 194827190.",
+    }
+    receipt = await client.post(path, json=late, headers=headers)
+    assert receipt.status_code == 201, receipt.text
+    assert receipt.json()["transaction_date"] == "2025-01-02"
+    assert (await client.post(path, json=late, headers=headers)).status_code == 409
+    wallets = await client.get("/api/v1/accounts/", headers=headers)
+    assert float(wallets.json()[0]["balance"]) == 129.8
