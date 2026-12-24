@@ -165,6 +165,7 @@ async def list_transactions(
     search: str | None = None,
     min_amount: Decimal | None = None,
     max_amount: Decimal | None = None,
+    client_id: uuid.UUID | None = None,
 ) -> tuple[list[Transaction], int]:
     """Return a paginated, filtered list of transactions for the user.
 
@@ -204,6 +205,8 @@ async def list_transactions(
         base = base.where(Transaction.amount >= min_amount)
     if max_amount is not None:
         base = base.where(Transaction.amount <= max_amount)
+    if client_id is not None:
+        base = base.where(Transaction.client_id == client_id)
     if category_id is not None:
         base = base.where(Transaction.category_id == category_id)
     if account_id is not None:

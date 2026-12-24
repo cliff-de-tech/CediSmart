@@ -17,7 +17,10 @@ import { useAuthStore } from '../../stores/authStore';
 import { useThemeStore } from '../../stores/themeStore';
 import { queueFor, useOfflineStore } from '../../stores/offlineStore';
 import { Plus, Tag, Landmark, Smartphone, ShieldCheck, Award, Search, Sparkles, Trash2, Users, SlidersHorizontal, Eye, EyeOff, Clock, RefreshCw, Edit3, X, Headphones, ArrowUpRight, ArrowDownRight, Calendar, Zap, RotateCcw, Check } from 'lucide-react-native';
-import { useOfflineSync } from '../../hooks/useOfflineSync';
+import { amountError, validDate, localDate, matchingSavedTransaction } from '../../utils/transactionForm';
+import { useSaveFeedbackStore } from '../../stores/saveFeedbackStore';
+import DateTimePicker from '@react-native-community/datetimepicker';
+import { activeOwner, useOfflineSync } from '../../hooks/useOfflineSync';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { buildHistoryFilters, historyPagePath, nextHistoryPage, flattenHistoryPages, type HistoryPage } from '../../utils/historyFilters';
 import { BottomSheetBackdrop, BottomSheetScrollView, BottomSheetTextInput } from '@gorhom/bottom-sheet';
@@ -25,7 +28,7 @@ import BottomSheet from '../../components/shared/AppBottomSheet';
 import * as SecureStore from 'expo-secure-store';
 import * as LocalAuthentication from 'expo-local-authentication';
 import PINPad from '../../components/shared/PINPad';
-import apiClient, { profileGet, setActiveTokens, clearActiveSession, profileDelete, profilePatch, profilePost } from '../../api/client';
+import apiClient, { currentSessionRevision, profileGet, setActiveTokens, clearActiveSession, profileDelete, profilePatch, profilePost } from '../../api/client';
 import { CoinBackground } from '../../components/shared/CoinBackground';
 import { ConfettiEffect } from '../../components/shared/ConfettiEffect';
 import { SupportModal } from '../../components/shared/SupportModal';
@@ -40,6 +43,7 @@ const DEFAULT_AVATAR_URL = 'https://lh3.googleusercontent.com/aida-public/AB6AXu
 
 interface Transaction {
   id: string;
+  client_id?: string | null;
   amount: string;
   transaction_type: 'income' | 'expense' | 'transfer';
   description: string | null;
@@ -80,6 +84,7 @@ const DashboardScreen = ({ navigation }: any) => {
   const removeOfflineTransactions = useOfflineStore(state => state.removeTransactions);
   const [showConfetti, setShowConfetti] = useState(false);
   const prevPendingCount = useRef(pendingCount);
+  const homeScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const ussdSheetRef = useRef<BottomSheet>(null);
   const profileSheetRef = useRef<BottomSheet>(null);
   const ledgerSheetRef = useRef<BottomSheet>(null);
@@ -103,8 +108,33 @@ const DashboardScreen = ({ navigation }: any) => {
   const [editDate, setEditDate] = useState('');
   const [editCategoryId, setEditCategoryId] = useState<string | null>(null);
   const [isSavingTx, setIsSavingTx] = useState(false);
+  const [editErrors, setEditErrors] = useState(false);
+  const [pickEditDate, setPickEditDate] = useState(false);
+  const editLock = useRef(false);
+  const [editFeedback, setEditFeedback] = useState(false);
+  const [openingSaved, setOpeningSaved] = useState(false);
+  const feedback = useSaveFeedbackStore(s => s.feedback?.ownerId === user?.id ? s.feedback : null);
+  const dismissFeedback = useSaveFeedbackStore(s => s.dismiss);
+  useEffect(() => {
+    if (!feedback || feedback.status !== 'saved' || openingSaved) return;
+    const timer = setTimeout(dismissFeedback, 15000);
+    return () => clearTimeout(timer);
+  }, [feedback, dismissFeedback, openingSaved]);
+  useEffect(() => {
+    if (!editFeedback) return;
+    const timer = setTimeout(() => setEditFeedback(false), 5000);
+    return () => clearTimeout(timer);
+  }, [editFeedback]);
 
   // Multi-Account Switcher state
+  useEffect(() => {
+    if (feedback && feedback.status !== 'saved' && !offlineQueue.some(t => t.client_id === feedback.clientId)) dismissFeedback();
+  }, [feedback, offlineQueue, dismissFeedback]);
+
+  useFocusEffect(useCallback(() => {
+    if (feedback) homeScrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [feedback]));
+
   const [isSwitchingModalVisible, setIsSwitchingModalVisible] = useState(false);
   const [switchingTarget, setSwitchingTarget] = useState<any>(null);
   const [switchPin, setSwitchPin] = useState('');
@@ -312,6 +342,8 @@ const DashboardScreen = ({ navigation }: any) => {
     Haptics.selectionAsync().catch(() => {});
     Keyboard.dismiss();
     setSelectedTx(tx);
+    setEditErrors(false);
+    setPickEditDate(false);
     setEditAmount(String(tx.amount));
     setEditDescription(tx.description || '');
     setEditDate(tx.transaction_date);
@@ -319,31 +351,51 @@ const DashboardScreen = ({ navigation }: any) => {
     editTxSheetRef.current?.snapToIndex(0);
   };
 
-  const handleSaveTransactionEdit = async () => {
-    if (!selectedTx) return;
-    Keyboard.dismiss();
-    const numericAmount = parseFloat(editAmount);
-    if (isNaN(numericAmount) || numericAmount <= 0) {
-      Alert.alert('Invalid Amount', 'Please enter a valid amount greater than 0.');
-      return;
-    }
-    setIsSavingTx(true);
+  const editSaved = async () => {
+    if (!feedback || feedback.status !== 'saved' || !user?.id || openingSaved) return;
+    const owner = user.id;
+    const revision = currentSessionRevision();
+    setOpeningSaved(true);
     try {
-      await profilePatch(user?.id, `/transactions/${selectedTx.id}`, {
+      const { data } = await profileGet<{data: Transaction[]}>(owner,
+        '/transactions/?per_page=1&client_id=' + encodeURIComponent(feedback.clientId));
+      if (!activeOwner(owner, revision)) return;
+      const tx = matchingSavedTransaction(data.data, feedback.clientId);
+      if (!tx) throw Error('Saved entry not found');
+      dismissFeedback();
+      openTransactionDetail(tx);
+    } catch {
+      if (activeOwner(owner, revision)) Alert.alert('Could not open saved entry', 'Try Edit again or find the transaction in your full history.');
+    } finally { setOpeningSaved(false); }
+  };
+
+  const handleSaveTransactionEdit = async () => {
+    if (!selectedTx || editLock.current || !user?.id) return;
+    Keyboard.dismiss();
+    setEditErrors(true);
+    if (amountError(editAmount) || !validDate(editDate) || editDescription.length > 255) return;
+    const numericAmount = Number(editAmount);
+    editLock.current = true;
+    setIsSavingTx(true);
+    const owner = user.id;
+    const revision = currentSessionRevision();
+    try {
+      await profilePatch(owner, `/transactions/${selectedTx.id}`, {
         amount: numericAmount,
         description: editDescription.trim() || null,
         transaction_date: editDate,
         ...(editCategoryId ? { category_id: editCategoryId } : {}),
       });
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['accounts'] });
-      queryClient.invalidateQueries({ queryKey: ['budgets'] });
-      queryClient.invalidateQueries({ queryKey: ['reports'] });
+      if (!activeOwner(owner, revision)) return;
+      for (const prefix of ['transactions', 'accounts', 'budgets', 'reports'])
+        void queryClient.invalidateQueries({ predicate: q => q.queryKey[0] === prefix && q.queryKey.includes(owner) });
       closeEditTransactionSheet();
-      Alert.alert('Updated', 'Transaction updated successfully.');
+      dismissFeedback();
+      setEditFeedback(true);
     } catch (err: any) {
-      Alert.alert('Update Failed', err.response?.data?.error?.message || 'Could not update transaction.');
+      if (activeOwner(owner, revision)) Alert.alert('Update Failed', err.response?.data?.error?.message || 'Could not update transaction.');
     } finally {
+      editLock.current = false;
       setIsSavingTx(false);
     }
   };
@@ -791,10 +843,7 @@ const DashboardScreen = ({ navigation }: any) => {
       <SwipeableTransactionCard
         isDark={isDark}
         onDelete={() => handleSwipeDelete(item)}
-        onCategorize={() => {
-          setSelectedTx(item);
-          editTxSheetRef.current?.snapToIndex(0);
-        }}
+        onCategorize={() => openTransactionDetail(item)}
         onPress={() => openTransactionDetail(item)}
       >
         <View
@@ -819,6 +868,7 @@ const DashboardScreen = ({ navigation }: any) => {
                 </Text>
                 <Text className={`${isDark ? 'text-dark-on-surface-variant' : 'text-on-surface-variant'} text-[10px] uppercase tracking-widest font-bold`}>
                   {item.category?.name || 'General'} • {item.transaction_date}
+                  {item.account?.name ? ' • ' + item.account.name : ''}
                 </Text>
               </View>
             </View>
@@ -909,7 +959,7 @@ const DashboardScreen = ({ navigation }: any) => {
         </View>
       </View>
 
-      <ScrollView 
+      <ScrollView ref={homeScrollRef}
         className="flex-1" 
         showsVerticalScrollIndicator={false}
         refreshControl={
@@ -1030,6 +1080,16 @@ const DashboardScreen = ({ navigation }: any) => {
             </View>
           )}
 
+            {(feedback || editFeedback) && <View accessibilityLiveRegion="polite" style={{padding:14, borderRadius:18, marginBottom:12, flexDirection:'row', alignItems:'center', gap:10, backgroundColor:isDark?'#183e2a':'#e7f8ec'}}>
+              <View style={{flex:1}}>
+                <Text style={{fontWeight:'700', color:isDark?'#e5f9eb':'#14532d'}}>{editFeedback ? 'Transaction updated' : feedback?.status === 'saved' ? (feedback.type === 'expense' ? 'Expense saved' : 'Income saved') : 'Saved on this device'}</Text>
+                {feedback?.status !== 'saved' && feedback && <Text style={{color:isDark?'#d1e7d7':'#315943', fontSize:12, marginTop:4}}>{feedback.status === 'retry' ? 'Sync not confirmed. Retry below; do not record it again.' : 'Waiting for internet. Your balances update after sync.'}</Text>}
+              </View>
+              {feedback?.status === 'saved' && <TouchableOpacity accessibilityRole="button" disabled={openingSaved} onPress={() => void editSaved()} style={{padding:10}}>
+                <Text style={{fontWeight:'700', color:isDark?'#a4f3b9':'#0d631b'}}>{openingSaved ? 'Opening…' : 'Edit'}</Text>
+              </TouchableOpacity>}
+              <TouchableOpacity accessibilityLabel="Dismiss transaction status" onPress={() => {dismissFeedback(); setEditFeedback(false);}} style={{padding:8}}><X size={18} color={isDark?'#a4f3b9':'#0d631b'} /></TouchableOpacity>
+            </View>}
           <GlassSurface
             tint="emerald"
             elevated
@@ -1044,7 +1104,7 @@ const DashboardScreen = ({ navigation }: any) => {
 
               <View className="relative z-10">
                 <View className="flex-row justify-between items-center mb-1">
-                  <Text className="text-white/80 font-label text-[11px] uppercase tracking-widest font-bold">Tracked Balance</Text>
+                  <Text className="text-white/80 font-label text-[11px] uppercase tracking-widest font-bold">Spent this month</Text>
                   <TouchableOpacity 
                     onPress={toggleHideBalances}
                     className="bg-white/20 px-3 py-1.5 rounded-xl flex-row items-center active:bg-white/30"
@@ -1060,114 +1120,21 @@ const DashboardScreen = ({ navigation }: any) => {
                   </TouchableOpacity>
                 </View>
 
-                <View className="mb-6">
-                  {isAccountsLoading ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" className="self-start mt-2" />
-                  ) : (
-                    <>
-                      <Text className="text-4xl md:text-5xl font-headline font-extrabold tracking-tighter text-white">
-                        {!hasFinancialSnapshot(accountsState) ? "—" : hideBalances ? "₵ ••••" : formatGHS(totalNetWorth)}
-                      </Text>
-                      <Text className="text-white/60 text-[11px] mt-1">
-                        Based on starting balances & recorded transactions
-                      </Text>
-                    </>
-                  )}
-                  {accountsState !== 'ready' && <FinancialDataNotice state={accountsState} label="account balances" dark retrying={accountsFetching} onRetry={() => void refetchAccounts()} />}
+                <View className="mb-3">
+                  <Text numberOfLines={1} adjustsFontSizeToFit className="text-4xl font-headline font-extrabold tracking-tighter text-white">
+                    {!hasFinancialSnapshot(summaryState) ? "—" : hideBalances ? "₵ ••••" : formatGHS(expense)}
+                  </Text>
+                  <Text className="text-white/80 text-sm mt-2">
+                    Income this month: {!hasFinancialSnapshot(summaryState) ? "—" : hideBalances ? "₵ ••••" : formatGHS(income)}
+                  </Text>
+                  {summaryState !== 'ready' && <FinancialDataNotice state={summaryState} label="monthly spending and income" dark retrying={summaryFetching} onRetry={() => void refetchSummary()} />}
                 </View>
-
-                <View className="flex-row items-center pt-5 border-t border-white/15" style={{ gap: 12 }}>
-                  {/* Income Glass Capsule */}
-                  <View
-                    style={{
-                      flex: 1,
-                      backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                      borderColor: 'rgba(255, 255, 255, 0.12)',
-                      borderWidth: 1,
-                      borderRadius: 18,
-                      paddingVertical: 10,
-                      paddingHorizontal: 12,
-                    }}
-                  >
-                    <View className="flex-row items-center mb-1">
-                      <View
-                        style={{
-                          width: 18,
-                          height: 18,
-                          borderRadius: 9,
-                          backgroundColor: 'rgba(74, 222, 128, 0.2)',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          marginRight: 6,
-                        }}
-                      >
-                        <ArrowUpRight size={12} color="#4ade80" strokeWidth={2.5} />
-                      </View>
-                      <Text
-                        style={{ color: 'rgba(255, 255, 255, 0.75)' }}
-                        className="font-label text-[10px] font-bold uppercase tracking-wider"
-                      >
-                        INCOME
-                      </Text>
-                    </View>
-                    <Text
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.85}
-                      style={{ color: '#4ade80' }}
-                      className="text-lg font-bold font-headline tracking-tight"
-                    >
-                      {!hasFinancialSnapshot(summaryState) ? "—" : hideBalances ? "₵ ••••" : formatGHS(income)}
-                    </Text>
-                  </View>
-
-                  {/* Spent Glass Capsule */}
-                  <View
-                    style={{
-                      flex: 1,
-                      backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                      borderColor: 'rgba(255, 255, 255, 0.12)',
-                      borderWidth: 1,
-                      borderRadius: 18,
-                      paddingVertical: 10,
-                      paddingHorizontal: 12,
-                    }}
-                  >
-                    <View className="flex-row items-center mb-1">
-                      <View
-                        style={{
-                          width: 18,
-                          height: 18,
-                          borderRadius: 9,
-                          backgroundColor: 'rgba(248, 113, 113, 0.2)',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          marginRight: 6,
-                        }}
-                      >
-                        <ArrowDownRight size={12} color="#f87171" strokeWidth={2.5} />
-                      </View>
-                      <Text
-                        style={{ color: 'rgba(255, 255, 255, 0.75)' }}
-                        className="font-label text-[10px] font-bold uppercase tracking-wider"
-                      >
-                        SPENT
-                      </Text>
-                    </View>
-                    <Text
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.85}
-                      style={{ color: '#f87171' }}
-                      className="text-lg font-bold font-headline tracking-tight"
-                    >
-                      {!hasFinancialSnapshot(summaryState) ? "—" : hideBalances ? "₵ ••••" : formatGHS(expense)}
-                    </Text>
-                  </View>
-                </View>
-
-                {summaryState !== 'ready' && <FinancialDataNotice state={summaryState} label="monthly spending and income" dark retrying={summaryFetching} onRetry={() => void refetchSummary()} />}
-
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel="Add expense or income"
+                  onPress={() => navigation.navigate('AddTransaction')}
+                  style={{backgroundColor:'#dcfce7', minHeight:52, borderRadius:18, flexDirection:'row', alignItems:'center', justifyContent:'center', gap:8}}>
+                  <Plus size={22} color="#0d631b" />
+                  <Text style={{color:'#0d631b', fontWeight:'800', fontSize:16}}>Add Expense</Text>
+                </TouchableOpacity>
                 {/* Safe to Spend Today Dynamic Budget Metric */}
                 {budgetsState === 'ready' && safeToSpendToday && (
                   <View
@@ -1231,7 +1198,7 @@ const DashboardScreen = ({ navigation }: any) => {
                           style={{ color: 'rgba(255, 255, 255, 0.88)', letterSpacing: 0.6 }}
                           className="text-[10px] font-bold font-label uppercase"
                         >
-                          Safe to Spend Today
+                          Budget allowance today
                         </Text>
                         <Text
                           numberOfLines={1}
@@ -1272,78 +1239,11 @@ const DashboardScreen = ({ navigation }: any) => {
             </View>
           </GlassSurface>
 
-          {/* Plain-Language Quick Actions */}
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 32, gap: 8 }}>
-            <GlassButton size={56} radius={20} caption="Add Expense" accessibilityLabel="Add expense or income" onPress={() => navigation.navigate('AddTransaction')} style={{ flex: 1 }}>
-              <Plus size={24} color={isDark ? '#a4f3b9' : '#0d631b'} />
-            </GlassButton>
-            <GlassButton size={56} radius={20} caption="Import SMS" accessibilityLabel="Import MoMo SMS alert" onPress={() => navigation.navigate('AddTransaction', { openAiPaste: true })} style={{ flex: 1 }}>
-              <Sparkles size={22} color={isDark ? '#f6c875' : '#996000'} />
-            </GlassButton>
-            <GlassButton size={56} radius={20} caption="Accounts" accessibilityLabel="Open accounts" onPress={() => navigation.navigate('Accounts')} style={{ flex: 1 }}>
-              <Landmark size={22} color={isDark ? '#b4b9ff' : '#4c56af'} />
-            </GlassButton>
-            <GlassButton size={56} radius={20} caption="MoMo Codes" accessibilityLabel="Open mobile money USSD codes" onPress={() => ussdSheetRef.current?.snapToIndex(0)} style={{ flex: 1 }}>
-              <Smartphone size={22} color={isDark ? '#7cdbcb' : '#096b59'} />
-            </GlassButton>
-          </View>
-
-          {/* Monthly Budgets Section */}
-          <View className="mb-10">
-            <View className="flex-row justify-between items-center mb-4">
-              <Text className={`text-xl font-headline font-bold ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}>Monthly Budgets</Text>
-              <GlassButton
-                size={36}
-                accessibilityLabel="Open budgets"
-                onPress={() => navigation.navigate('BudgetsTab')}
-              >
-                <Plus size={18} color={theme === 'dark' ? '#e1e3e0' : '#0d631b'} />
-              </GlassButton>
-            </View>
-
-            <FinancialDataNotice state={budgetsState} label="monthly budgets" dark={isDark} retrying={budgetsFetching} onRetry={() => void refetchBudgets()} />
-            {!hasFinancialSnapshot(budgetsState) ? null : !budgets || budgets.length === 0 ? (
-              <GlassSurface radius={28}>
-                <View className="p-6 items-center">
-                  <Text className={`font-headline font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'} text-base mb-1.5`}>No monthly budgets yet</Text>
-                  <Text className={`${isDark ? 'text-dark-on-surface-variant' : 'text-on-surface-variant'} font-body text-xs text-center leading-relaxed mb-4`}>
-                    Set a monthly spending limit for food, transport, or bills to stay on track.
-                  </Text>
-                  <TouchableOpacity
-                    onPress={() => navigation.navigate('BudgetsTab')}
-                    className="px-4 py-2.5 rounded-xl bg-primary/15 border border-primary/25"
-                  >
-                    <Text className={`text-xs font-bold ${isDark ? 'text-[#4ade80]' : 'text-primary'}`}>Create a Budget</Text>
-                  </TouchableOpacity>
-                </View>
-              </GlassSurface>
-            ) : (
-              <ScrollView 
-                horizontal 
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ paddingRight: 24 }}
-              >
-                {budgets.map((item) => (
-                  <BudgetCard key={item.id} item={item} />
-                ))}
-              </ScrollView>
-            )}
-          </View>
-
           {/* Recent Activity Section */}
           <View className="mb-10">
             <View className="flex-row justify-between items-center mb-4">
               <View className="flex-row items-center space-x-2">
                 <Text className={`text-xl font-headline font-bold ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}>Recent Activity</Text>
-                <TouchableOpacity 
-                  onPress={() => {
-                    clearAllFilters();
-                    ledgerSheetRef.current?.snapToIndex(0);
-                  }}
-                  className="p-1 rounded-full active:bg-gray-100 dark:active:bg-dark-surface-container-low"
-                >
-                  <Search size={18} color={isDark ? '#e1e3e0' : '#1C1C2E'} />
-                </TouchableOpacity>
               </View>
               <TouchableOpacity 
                 onPress={() => {
@@ -1351,7 +1251,7 @@ const DashboardScreen = ({ navigation }: any) => {
                   ledgerSheetRef.current?.snapToIndex(0);
                 }}
               >
-                <Text className={`text-xs font-bold font-label uppercase tracking-wider ${isDark ? 'text-[#4ade80]' : 'text-primary'}`}>View All</Text>
+                <Text className={`text-xs font-bold font-label uppercase tracking-wider ${isDark ? 'text-[#4ade80]' : 'text-primary'}`}>See all</Text>
               </TouchableOpacity>
             </View>
 
@@ -1438,13 +1338,7 @@ const DashboardScreen = ({ navigation }: any) => {
                   <Text className={`${isDark ? 'text-dark-on-surface-variant' : 'text-on-surface-variant'} font-body text-xs text-center leading-relaxed mb-4`}>
                     Record your first cash, MoMo, or bank expense to start seeing your daily spending breakdown.
                   </Text>
-                  <TouchableOpacity
-                    onPress={() => navigation.navigate('AddTransaction')}
-                    className="px-5 py-3 rounded-2xl bg-primary flex-row items-center"
-                  >
-                    <Plus size={16} color="#fff" />
-                    <Text className="text-white text-xs font-bold ml-1.5">Record Your First Expense</Text>
-                  </TouchableOpacity>
+
                 </View>
               </GlassSurface>
             ) : (
@@ -1456,18 +1350,73 @@ const DashboardScreen = ({ navigation }: any) => {
               />
             )}
           </View>
+          <GlassSurface radius={28} style={{marginBottom:18}}>
+            <View className="p-5">
+              <Text className={`text-base font-bold ${isDark ? 'text-white' : 'text-charcoal'}`}>Tracked balance</Text>
+              <Text className={`text-2xl font-extrabold mt-2 ${isDark ? 'text-white' : 'text-charcoal'}`}>
+                {!hasFinancialSnapshot(accountsState) ? "—" : hideBalances ? "₵ ••••" : formatGHS(totalNetWorth)}
+              </Text>
+              <Text className={`text-xs mt-2 ${isDark ? 'text-gray-300' : 'text-gray-600'}`}>Starting balances plus recorded income, minus recorded spending. This is not a live bank balance.</Text>
+              <FinancialDataNotice state={accountsState} label="account balances" dark={isDark} retrying={accountsFetching} onRetry={() => void refetchAccounts()} />
+            </View>
+          </GlassSurface>
+          {/* Plain-Language Quick Actions */}
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 32, gap: 8 }}>
+            <GlassButton size={56} radius={20} caption="Import SMS" accessibilityLabel="Import MoMo SMS alert" onPress={() => navigation.navigate('AddTransaction', { openAiPaste: true })} style={{ flex: 1 }}>
+              <Sparkles size={22} color={isDark ? '#f6c875' : '#996000'} />
+            </GlassButton>
+            <GlassButton size={56} radius={20} caption="Accounts" accessibilityLabel="Open accounts" onPress={() => navigation.navigate('Accounts')} style={{ flex: 1 }}>
+              <Landmark size={22} color={isDark ? '#b4b9ff' : '#4c56af'} />
+            </GlassButton>
+            <GlassButton size={56} radius={20} caption="MoMo Codes" accessibilityLabel="Open mobile money USSD codes" onPress={() => ussdSheetRef.current?.snapToIndex(0)} style={{ flex: 1 }}>
+              <Smartphone size={22} color={isDark ? '#7cdbcb' : '#096b59'} />
+            </GlassButton>
+          </View>
+
+          {/* Monthly Budgets Section */}
+          <View className="mb-10">
+            <View className="flex-row justify-between items-center mb-4">
+              <Text className={`text-xl font-headline font-bold ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}>Monthly Budgets</Text>
+              <GlassButton
+                size={36}
+                accessibilityLabel="Open budgets"
+                onPress={() => navigation.navigate('BudgetsTab')}
+              >
+                <Plus size={18} color={theme === 'dark' ? '#e1e3e0' : '#0d631b'} />
+              </GlassButton>
+            </View>
+
+            <FinancialDataNotice state={budgetsState} label="monthly budgets" dark={isDark} retrying={budgetsFetching} onRetry={() => void refetchBudgets()} />
+            {!hasFinancialSnapshot(budgetsState) ? null : !budgets || budgets.length === 0 ? (
+              <GlassSurface radius={28}>
+                <View className="p-6 items-center">
+                  <Text className={`font-headline font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'} text-base mb-1.5`}>No monthly budgets yet</Text>
+                  <Text className={`${isDark ? 'text-dark-on-surface-variant' : 'text-on-surface-variant'} font-body text-xs text-center leading-relaxed mb-4`}>
+                    Set a monthly spending limit for food, transport, or bills to stay on track.
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => navigation.navigate('BudgetsTab')}
+                    className="px-4 py-2.5 rounded-xl bg-primary/15 border border-primary/25"
+                  >
+                    <Text className={`text-xs font-bold ${isDark ? 'text-[#4ade80]' : 'text-primary'}`}>Create a Budget</Text>
+                  </TouchableOpacity>
+                </View>
+              </GlassSurface>
+            ) : (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ paddingRight: 24 }}
+              >
+                {budgets.map((item) => (
+                  <BudgetCard key={item.id} item={item} />
+                ))}
+              </ScrollView>
+            )}
+          </View>
+
         </View>
       </ScrollView>
-
-      {/* Floating Add Button */}
-      <GlassButton
-        accessibilityLabel="Add transaction"
-        onPress={() => navigation.navigate('AddTransaction')}
-        size={60} elevated
-        style={{ position: 'absolute', bottom: tabBarClearance, right: 24, zIndex: 30 }}
-      >
-        <Plus color={isDark ? '#a4f3b9' : '#0d631b'} size={30} />
-      </GlassButton>
 
       {/* 5-Second Swipe Delete Undo Toast */}
       {undoTx && (
@@ -1855,7 +1804,7 @@ const DashboardScreen = ({ navigation }: any) => {
         index={-1}
         snapPoints={['88%', '100%']}
         backdropComponent={renderBackdrop}
-        enablePanDownToClose
+        enablePanDownToClose={!isSavingTx}
         keyboardBehavior="interactive"
         keyboardBlurBehavior="restore"
         android_keyboardInputMode="adjustResize"
@@ -2221,11 +2170,11 @@ const DashboardScreen = ({ navigation }: any) => {
                     Edit Transaction
                   </Text>
                 </View>
-                <TouchableOpacity onPress={closeEditTransactionSheet} className="p-1">
+                <TouchableOpacity onPress={closeEditTransactionSheet} disabled={isSavingTx} className="p-1">
                   <X size={20} color={isDark ? '#9ca3af' : '#6b7280'} />
                 </TouchableOpacity>
               </View>
-
+              <Text className={`text-sm mb-4 ${isDark?'text-gray-300':'text-gray-600'}`}>{selectedTx?.transaction_type === 'income' ? 'Income' : selectedTx?.transaction_type === 'transfer' ? 'Transfer' : 'Expense'}{selectedTx?.account?.name ? ' · ' + selectedTx.account.name : ''}</Text>
               {/* Amount */}
               <Text className={`text-[10px] font-bold uppercase tracking-widest ${isDark ? 'text-gray-400' : 'text-gray-500'} mb-1.5`}>
                 Amount (GH₵)
@@ -2239,6 +2188,7 @@ const DashboardScreen = ({ navigation }: any) => {
                 <BottomSheetTextInput
                   ref={editAmountInputRef}
                   value={editAmount}
+                  secureTextEntry={hideBalances}
                   onChangeText={setEditAmount}
                   keyboardType="decimal-pad"
                   returnKeyType="done"
@@ -2255,6 +2205,7 @@ const DashboardScreen = ({ navigation }: any) => {
                 />
               </TouchableOpacity>
 
+              {editErrors && amountError(editAmount) && <Text accessibilityRole="alert" className="text-error text-xs mb-3">{amountError(editAmount)}</Text>}
               {/* Note / Description */}
               <Text className={`text-[10px] font-bold uppercase tracking-widest ${isDark ? 'text-gray-400' : 'text-gray-500'} mb-1.5`}>
                 Note / Description
@@ -2266,6 +2217,7 @@ const DashboardScreen = ({ navigation }: any) => {
               >
                 <BottomSheetTextInput
                   ref={editDescInputRef}
+                  maxLength={255}
                   value={editDescription}
                   onChangeText={setEditDescription}
                   placeholder="What was this for?"
@@ -2293,7 +2245,7 @@ const DashboardScreen = ({ navigation }: any) => {
                   <TouchableOpacity
                     onPress={() => {
                       Keyboard.dismiss();
-                      setEditDate(new Date().toISOString().split('T')[0]);
+                      setEditDate(localDate(new Date()));
                     }}
                     className={`px-2.5 py-1 rounded-lg border ${isDark ? 'bg-black/20 border-white/10' : 'bg-gray-100 border-gray-200'}`}
                   >
@@ -2304,7 +2256,7 @@ const DashboardScreen = ({ navigation }: any) => {
                       Keyboard.dismiss();
                       const d = new Date();
                       d.setDate(d.getDate() - 1);
-                      setEditDate(d.toISOString().split('T')[0]);
+                      setEditDate(localDate(d));
                     }}
                     className={`px-2.5 py-1 rounded-lg border ${isDark ? 'bg-black/20 border-white/10' : 'bg-gray-100 border-gray-200'}`}
                   >
@@ -2338,6 +2290,12 @@ const DashboardScreen = ({ navigation }: any) => {
                 />
               </TouchableOpacity>
 
+              {editErrors && !validDate(editDate) && <Text accessibilityRole="alert" className="text-error text-xs mb-2">Enter a valid date (YYYY-MM-DD).</Text>}
+              <TouchableOpacity onPress={() => { Keyboard.dismiss(); setPickEditDate(true); }} className="mb-4 py-2">
+                <Text className={`font-bold text-sm ${isDark?'text-[#4ade80]':'text-primary'}`}>Choose date from calendar</Text>
+              </TouchableOpacity>
+              {pickEditDate && <DateTimePicker value={validDate(editDate) ? new Date(editDate + 'T12:00:00') : new Date()}
+                mode="date" onChange={(event, date) => {setPickEditDate(false); if (event.type === 'set' && date) setEditDate(localDate(date));}} />}
               {/* Category Selector Chips */}
               {categories && categories.length > 0 && (
                 <View className="mb-6">

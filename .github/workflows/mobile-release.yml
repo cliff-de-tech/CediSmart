@@ -71,13 +71,14 @@ jobs:
         run: |
           set -euo pipefail
           code=$(jq -er '.expo.android.versionCode' app.json)
+          version=$(jq -er .expo.version app.json)
           apk="CediSmart-$code.apk"
           url=$(jq -er '.[0] | select(.status == "FINISHED") | .artifacts.buildUrl' "$RUNNER_TEMP/build.json")
           curl --proto '=https' --proto-redir '=https' -fLsS "$url" -o "$apk"
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$tools/apksigner" verify "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -q "^package: name='com.cedismart.app' versionCode='$code'" "$RUNNER_TEMP/badging.txt"
+          grep -q "^package: name='com.cedismart.app' versionCode='$code' versionName='$version'" "$RUNNER_TEMP/badging.txt"
           if gh release view android-preview --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload android-preview "$apk" --repo "$GITHUB_REPOSITORY"
           else

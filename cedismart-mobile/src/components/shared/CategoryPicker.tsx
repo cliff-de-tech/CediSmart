@@ -83,7 +83,7 @@ const CategoryPicker: React.FC<CategoryPickerProps> = ({ bottomSheetRef, type, o
     return () => { current = false; };
   }, [storageKey, user?.id]);
 
-  const { data: categories, isLoading } = useQuery<Category[]>({
+  const { data: categories, isLoading, isError, refetch } = useQuery<Category[]>({
     queryKey: ['categories', type, user?.id],
     queryFn: async () => {
       const response = await profileGet(user?.id, `/categories/?type=${type}`);
@@ -168,6 +168,8 @@ const CategoryPicker: React.FC<CategoryPickerProps> = ({ bottomSheetRef, type, o
         
         {isLoading ? (
           <ActivityIndicator size="large" color={isDark ? '#4ade80' : '#0A6E4A'} className="mt-8" />
+        ) : isError && !categories ? (
+          <TouchableOpacity onPress={() => void refetch()} className="py-6"><Text accessibilityRole="alert" className="text-error text-center">Could not load categories. Tap to retry.</Text></TouchableOpacity>
         ) : (
           <BottomSheetFlatList
             data={categories}

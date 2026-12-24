@@ -94,6 +94,7 @@ async def list_transactions(
     search: str | None = Query(None, max_length=100),
     min_amount: Decimal | None = Query(None, ge=0, max_digits=14, decimal_places=2),
     max_amount: Decimal | None = Query(None, ge=0, max_digits=14, decimal_places=2),
+    client_id: uuid.UUID | None = Query(None),
 ) -> TransactionListResponse:
     """Return a paginated list of transactions ordered by date descending.
 
@@ -113,6 +114,7 @@ async def list_transactions(
         search=search,
         min_amount=min_amount,
         max_amount=max_amount,
+        client_id=client_id,
     )
     return TransactionListResponse(
         data=[TransactionResponse.model_validate(t) for t in transactions],

@@ -464,7 +464,7 @@ const AccountsScreen = ({ navigation, route }: any) => {
                 {!hasFinancialSnapshot(accountsState) ? "—" : hiddenAccounts['total'] ? "₵ ••••" : formatGHS(totalBalance)}
               </Text>
               <Text className="text-white/60 text-[11px] mt-1">
-                Based on starting balances & recorded transactions
+                Starting balances plus recorded transactions, not a live bank balance.
               </Text>
             </View>
           </View>

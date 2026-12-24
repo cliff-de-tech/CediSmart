@@ -3,7 +3,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { GlassButton } from '../../components/glass/GlassButton';
 import { GlassSurface } from '../../components/glass/GlassSurface';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { View, Text, TextInput, TouchableOpacity, KeyboardAvoidingView, Platform, ScrollView, Alert, ActivityIndicator, Image, StyleSheet } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, KeyboardAvoidingView, Platform, ScrollView, Alert, ActivityIndicator, Image, StyleSheet, BackHandler, Keyboard } from 'react-native';
 import { useForm, Controller } from 'react-hook-form';
 import BottomSheet from '../../components/shared/AppBottomSheet';
 import DateTimePicker from '@react-native-community/datetimepicker';
@@ -16,6 +16,8 @@ import { activeOwner, syncOwnerQueue } from '../../hooks/useOfflineSync';
 import { useThemeStore } from '../../stores/themeStore';
 import NetInfo from '@react-native-community/netinfo';
 import { currentSessionRevision, profileGet, profilePost } from '../../api/client';
+import { amountError, defaultAccount, localDate, validDate } from '../../utils/transactionForm';
+import { useSaveFeedbackStore } from '../../stores/saveFeedbackStore';
 import { proposalWallet } from '../../services/supportUi';
 import uuid from 'react-native-uuid';
 import { useQueryClient, useQuery } from '@tanstack/react-query';
@@ -33,7 +35,7 @@ type TransactionForm = {
   transaction_date: string;
 };
 
-const toDateString = (d: Date) => d.toISOString().split('T')[0];
+const toDateString = localDate;
 
 const formatSelectedDateLabel = (dateStr: string) => {
   const todayStr = toDateString(new Date());
@@ -61,9 +63,16 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
   const [categoryName, setCategoryName] = useState('Select Category');
   const [categoryColor, setCategoryColor] = useState('#707a6c');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showErrors, setShowErrors] = useState(false);
+  const accountChosen = useRef(false);
   
   const submitLock = useRef(false);
   const submissionId = useRef<string | null>(null);
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => submitLock.current);
+    return () => subscription.remove();
+  }, []);
   const { addTransaction } = useOfflineStore();
   const queryClient = useQueryClient();
 
@@ -75,7 +84,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
       account_id: '',
       category_id: '',
       description: proposal?.initialDescription || '',
-      transaction_date: /^\d{4}-\d{2}-\d{2}$/.test(proposal?.initialDate) ? proposal.initialDate : toDateString(new Date()),
+      transaction_date: validDate(proposal?.initialDate ?? '') ? proposal.initialDate : toDateString(new Date()),
     }
   });
 
@@ -86,6 +95,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
   const [showAiPaste, setShowAiPaste] = useState(false);
   const [smsText, setSmsText] = useState('');
   const [isParsingSms, setIsParsingSms] = useState(false);
+  const [reviewImported, setReviewImported] = useState(false);
 
   const [showDateOptions, setShowDateOptions] = useState(false);
   const [showNativeDatePicker, setShowNativeDatePicker] = useState(false);
@@ -111,9 +121,9 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
     enabled: !!user?.id,
   });
 
-  // Auto-select last used account or default Cash/first account
+  // Remember the last successfully saved choice; never guess between multiple accounts.
   useEffect(() => {
-    if (!accounts || accounts.length === 0 || selectedAccountId) return;
+    if (!user?.id || !accounts || !accounts.length || selectedAccountId || accountChosen.current || route.params?.openAiPaste) return;
     if (proposal) {
       const wallet = proposalWallet(proposal.initialWalletName, accounts);
       if (wallet) {
@@ -125,16 +135,15 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
     let isMounted = true;
     AsyncStorage.getItem(`last_used_account_id_${user?.id}`).then((lastId) => {
       if (!isMounted) return;
-      const remembered = lastId ? accounts.find((a: any) => a.id === lastId) : null;
-      const cashAccount = accounts.find((a: any) => a.account_type === 'cash');
-      const fallback = remembered || cashAccount || accounts[0];
+      if (accountChosen.current) return;
+      const fallback = defaultAccount(accounts, lastId);
       if (fallback) {
         setValue('account_id', fallback.id);
         setAccountName(fallback.name);
       }
     }).catch(() => {});
     return () => { isMounted = false; };
-  }, [accounts, selectedAccountId, setValue, proposal, user?.id]);
+  }, [accounts, selectedAccountId, setValue, proposal, user?.id, route.params?.openAiPaste]);
 
   const { data: categories } = useQuery<any[]>({
     queryKey: ['categories', transactionType, user?.id],
@@ -158,7 +167,8 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
   }, [proposal, categories, selectedCategoryId, transactionType, setValue]);
 
   const handleParseSMS = async () => {
-    if (!smsText.trim()) return;
+    if (!smsText.trim() || !user?.id) return;
+    const revision = currentSessionRevision();
     setIsParsingSms(true);
     Haptics.selectionAsync().catch(() => {});
     
@@ -166,10 +176,16 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
       const response = await profilePost(user?.id, '/transactions/parse-sms', { sms: smsText });
       const parsed = response.data;
       
-      if (parsed) {
+      if (parsed && activeOwner(user.id, revision) && (parsed.transaction_type === 'expense' || parsed.transaction_type === 'income')) {
+        accountChosen.current = true;
+        setValue('account_id', '');
+        setAccountName('Select Account');
+        setValue('category_id', '');
+        setCategoryName('Select Category');
+        setCategoryColor('#707a6c');
         setValue('amount', String(parsed.amount));
         setValue('transaction_type', parsed.transaction_type);
-        setValue('description', parsed.description);
+        setValue('description', typeof parsed.description === 'string' ? parsed.description : '');
         
         if (parsed.category_id) {
           setValue('category_id', parsed.category_id);
@@ -184,7 +200,8 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
         setSmsText('');
         setShowAiPaste(false);
-        Alert.alert('Autofill Successful', 'Transaction details pre-filled! Please review before saving.');
+        setShowErrors(false);
+        setReviewImported(true);
       }
     } catch (err: any) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
@@ -258,22 +275,13 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
     const ownerId = user?.id;
     const revision = currentSessionRevision();
     if (submitLock.current || !ownerId || !activeOwner(ownerId, revision)) return;
-    const numericAmount = parseFloat(data.amount);
-    
-    if (isNaN(numericAmount) || numericAmount <= 0) {
-      Alert.alert('Invalid Amount', 'Please enter an amount greater than 0.');
-      return;
-    }
-    if (!data.account_id) {
-      Alert.alert('Missing Info', 'Please select which account you paid with.');
-      return;
-    }
-    if (!data.category_id) {
-      Alert.alert('Missing Info', 'Please select a category.');
-      return;
-    }
+    setShowErrors(true);
+    if (amountError(data.amount) || !data.account_id || !data.category_id ||
+        !validDate(data.transaction_date) || (data.description || '').length > 255) return;
+    const numericAmount = Number(data.amount);
 
     submitLock.current = true;
+    Keyboard.dismiss();
     setIsSubmitting(true);
 
     // Also extract any #hashtags from description
@@ -310,16 +318,14 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
       }
       if (!activeOwner(ownerId, revision)) return;
       const pending = queueFor(useOfflineStore.getState(), ownerId).find(t => t.client_id === payload.client_id);
-      if (!pending) {
-        void AsyncStorage.setItem(`pending_confetti_${ownerId}`, 'true').catch(() => {});
-        Alert.alert('Success', 'Transaction saved!', [{ text: 'OK', onPress: () => navigation.goBack() }]);
-      } else {
-        Alert.alert('Saved on this device',
-          pending.syncError ? 'Sync was not confirmed. Your entry is safely waiting in the Offline Queue; retry it there.' :
-            'Your entry is safely waiting in the Offline Queue until it can sync.',
-          [{ text: 'OK', onPress: () => navigation.goBack() }]);
-      }
-      // Keep submit locked until the success dialog closes the draft.
+      // Only remember a choice after durable local save, never on a cancelled draft.
+      void AsyncStorage.setItem(`last_used_account_id_${ownerId}`, data.account_id).catch(() => {});
+      useSaveFeedbackStore.getState().show({ ownerId, clientId: payload.client_id,
+        status: pending ? (pending.syncError ? 'retry' : 'queued') : 'saved', type: data.transaction_type });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      // Return to Home, where the saved entry or offline status can be inspected.
+      navigation.navigate('MainTabs', { screen: 'DashboardTab' });
+      // Keep submit locked until the saved draft is unmounted.
     } catch {
       if (activeOwner(ownerId, revision)) {
         Alert.alert('Not saved', 'Could not save the transaction securely on this device. Keep this form open and try again.');
@@ -336,7 +342,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
       {/* Header */}
       <View className="flex-row items-center justify-between px-6 py-4 z-50">
         <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, minWidth: 0, marginRight: 10 }}>
-          <GlassButton accessibilityLabel="Close add transaction" onPress={() => navigation.goBack()} style={{ marginRight: 10, flexShrink: 0 }}>
+          <GlassButton accessibilityLabel="Close add transaction" onPress={() => { if (!submitLock.current) navigation.goBack(); }} style={{ marginRight: 10, flexShrink: 0 }}>
             <ArrowLeft size={22} color={isDark ? '#a4f3b9' : '#0d631b'} />
           </GlassButton>
           <Text
@@ -346,7 +352,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
             style={{ flexShrink: 1 }}
             className={`text-xl font-headline font-bold ${isDark ? 'text-dark-on-surface' : 'text-on-surface'} tracking-tight`}
           >
-            Add Transaction
+            {transactionType === 'expense' ? 'Add Expense' : 'Add Income'}
           </Text>
         </View>
         <GlassSurface variant="clear" radius={16} style={{ paddingHorizontal: 10, paddingVertical: 6, flexShrink: 0 }}>
@@ -359,8 +365,66 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
         className="flex-1"
       >
         <ScrollView className="flex-1" showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-          <View className="px-6 pt-6 pb-36">
+          <View className="px-6 pt-6 pb-6">
             
+            {/* Amount Section */}
+            <View className="mb-8 items-center">
+              <Text className={`font-label uppercase tracking-widest text-[10px] ${isDark ? 'text-gray-400' : 'text-outline'} mb-3`}>Enter Amount</Text>
+              <View className="flex-row items-baseline space-x-3">
+                <Text className="font-headline font-bold text-2xl text-primary">₵</Text>
+                <Controller
+                  control={control}
+                  name="amount"
+                  render={({ field: { onChange, onBlur, value } }) => (
+                    <TextInput
+                      className={`min-w-[180px] text-center font-headline font-extrabold text-6xl tracking-tighter ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}
+                      placeholder="0.00"
+                      placeholderTextColor={isDark ? '#374151' : '#D1D5DB'}
+                      keyboardType="decimal-pad"
+                      value={value}
+                      secureTextEntry={hideBalances}
+                      onChangeText={(text) => handleAmountChange(text, onChange)}
+                      onBlur={onBlur}
+                      accessibilityLabel="Transaction amount in Ghana cedis"
+                      autoFocus={!route.params?.openAiPaste}
+                    />
+                  )}
+                />
+              </View>
+              <View className="h-1 w-12 bg-primary/20 mt-3 rounded-full" />
+              {showErrors && amountError(watch('amount')) && <Text accessibilityRole="alert" className="text-error text-xs mt-2 text-center">{amountError(watch('amount'))}</Text>}
+            </View>
+
+            {/* Type Toggle */}
+            <View className="mb-8 w-full max-w-[280px] self-center">
+              <GlassSurface radius={999} style={{ padding: 6, flexDirection: 'row' }}>
+                <TouchableOpacity
+                  onPress={() => {
+                    if (transactionType === 'expense') return;
+                    setValue('transaction_type', 'expense');
+                    setValue('category_id', '');
+                    setCategoryName('Select Category');
+                    setCategoryColor('#707a6c');
+                  }}
+                  className={`flex-1 py-3 items-center rounded-full ${transactionType === 'expense' ? 'bg-primary shadow-lg' : ''}`}
+                >
+                  <Text className={`font-headline font-bold text-sm ${transactionType === 'expense' ? 'text-white' : isDark ? 'text-dark-on-surface-variant' : 'text-on-surface-variant'}`}>Expense</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => {
+                    if (transactionType === 'income') return;
+                    setValue('transaction_type', 'income');
+                    setValue('category_id', '');
+                    setCategoryName('Select Category');
+                    setCategoryColor('#707a6c');
+                  }}
+                  className={`flex-1 py-3 items-center rounded-full ${transactionType === 'income' ? 'bg-primary shadow-lg' : ''}`}
+                >
+                  <Text className={`font-headline font-bold text-sm ${transactionType === 'income' ? 'text-white' : isDark ? 'text-dark-on-surface-variant' : 'text-on-surface-variant'}`}>Income</Text>
+                </TouchableOpacity>
+              </GlassSurface>
+            </View>
+
             {/* AI SMS Autofill Toggle */}
             <View className="mb-6">
               <View
@@ -454,58 +518,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
               )}
             </View>
 
-            {/* Amount Section */}
-            <View className="mb-8 items-center">
-              <Text className={`font-label uppercase tracking-widest text-[10px] ${isDark ? 'text-gray-400' : 'text-outline'} mb-3`}>Enter Amount</Text>
-              <View className="flex-row items-baseline space-x-3">
-                <Text className="font-headline font-bold text-2xl text-primary">₵</Text>
-                <Controller
-                  control={control}
-                  name="amount"
-                  render={({ field: { onChange, onBlur, value } }) => (
-                    <TextInput
-                      className={`min-w-[180px] text-center font-headline font-extrabold text-6xl tracking-tighter ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}
-                      placeholder="0.00"
-                      placeholderTextColor={isDark ? '#374151' : '#D1D5DB'}
-                      keyboardType="decimal-pad"
-                      value={value}
-                      secureTextEntry={hideBalances}
-                      onChangeText={(text) => handleAmountChange(text, onChange)}
-                      onBlur={onBlur}
-                      autoFocus
-                    />
-                  )}
-                />
-              </View>
-              <View className="h-1 w-12 bg-primary/20 mt-3 rounded-full" />
-            </View>
-
-            {/* Type Toggle */}
-            <View className="mb-8 w-full max-w-[280px] self-center">
-              <GlassSurface radius={999} style={{ padding: 6, flexDirection: 'row' }}>
-                <TouchableOpacity 
-                  onPress={() => {
-                    setValue('transaction_type', 'expense');
-                    setValue('category_id', '');
-                    setCategoryName('Select Category');
-                  }}
-                  className={`flex-1 py-3 items-center rounded-full ${transactionType === 'expense' ? 'bg-primary shadow-lg' : ''}`}
-                >
-                  <Text className={`font-headline font-bold text-sm ${transactionType === 'expense' ? 'text-white' : isDark ? 'text-dark-on-surface-variant' : 'text-on-surface-variant'}`}>Expense</Text>
-                </TouchableOpacity>
-                <TouchableOpacity 
-                  onPress={() => {
-                    setValue('transaction_type', 'income');
-                    setValue('category_id', '');
-                    setCategoryName('Select Category');
-                  }}
-                  className={`flex-1 py-3 items-center rounded-full ${transactionType === 'income' ? 'bg-primary shadow-lg' : ''}`}
-                >
-                  <Text className={`font-headline font-bold text-sm ${transactionType === 'income' ? 'text-white' : isDark ? 'text-dark-on-surface-variant' : 'text-on-surface-variant'}`}>Income</Text>
-                </TouchableOpacity>
-              </GlassSurface>
-            </View>
-
+            {reviewImported && <Text accessibilityLiveRegion="polite" className={`text-sm mb-3 ${isDark ? 'text-gray-200' : 'text-gray-700'}`}>SMS details filled. Check the amount, category, date and account before saving.</Text>}
             {/* Core Fields Grid */}
             <View className="space-y-4">
               <View style={{ flexDirection: 'row', gap: 14, marginBottom: 14 }}>
@@ -521,7 +534,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                     },
                   ]}
                 >
-                  <TouchableOpacity 
+                  <TouchableOpacity
                     onPress={() => categorySheetRef.current?.snapToIndex(0)}
                     activeOpacity={0.85}
                     style={{ padding: 18 }}
@@ -536,6 +549,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                     <Text className={`font-headline font-bold text-base ${categoryName === 'Select Category' ? isDark ? 'text-gray-400' : 'text-outline/60' : isDark ? 'text-dark-on-surface' : 'text-on-surface'}`} numberOfLines={1}>
                       {categoryName}
                     </Text>
+                    {showErrors && !selectedCategoryId && <Text accessibilityRole="alert" className="text-error text-xs mt-2">Choose a category</Text>}
                   </TouchableOpacity>
                 </View>
 
@@ -551,7 +565,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                     },
                   ]}
                 >
-                  <TouchableOpacity 
+                  <TouchableOpacity
                     onPress={() => accountSheetRef.current?.snapToIndex(0)}
                     activeOpacity={0.85}
                     style={{ padding: 18 }}
@@ -565,10 +579,13 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                     <Text className={`font-headline font-bold text-base ${accountName === 'Select Account' ? isDark ? 'text-gray-400' : 'text-outline/60' : isDark ? 'text-dark-on-surface' : 'text-on-surface'}`} numberOfLines={1}>
                       {accountName}
                     </Text>
+                    {!selectedAccountId && accounts?.length === 0 && <Text className={`text-xs mt-2 ${isDark ? 'text-gray-300' : 'text-gray-600'}`}>Add cash, MoMo or bank</Text>}
+                    {showErrors && !selectedAccountId && <Text accessibilityRole="alert" className="text-error text-xs mt-2">Choose an account</Text>}
                   </TouchableOpacity>
                 </View>
               </View>
 
+              {showErrors && !validDate(selectedDateStr) && <Text accessibilityRole="alert" className="text-error text-xs mb-2">Choose a valid date</Text>}
               {/* Interactive Date Selector */}
               <View
                 style={[
@@ -680,6 +697,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                   render={({ field: { onChange, onBlur, value } }) => (
                     <TextInput
                       className={`w-full font-body ${isDark ? 'text-dark-on-surface' : 'text-on-surface'} text-base`}
+                      maxLength={255}
                       placeholder="e.g. Waakye lunch, Trotro to Circle..."
                       placeholderTextColor={isDark ? '#6b7280' : '#707a6c80'}
                       value={value}
@@ -690,6 +708,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                 />
               </View>
 
+              {showErrors && (watch('description') || '').length > 255 && <Text accessibilityRole="alert" className="text-error text-xs mb-2">Keep notes under 256 characters.</Text>}
               {/* Progressive Disclosure: More details (Tags & Receipt) */}
               <View
                 style={[
@@ -753,7 +772,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                     {tags.length > 0 && (
                       <View className="flex-row flex-wrap mb-3">
                         {tags.map((tag) => (
-                          <TouchableOpacity 
+                          <TouchableOpacity
                             key={tag}
                             onPress={() => setTags(tags.filter(t => t !== tag))}
                             className="mr-2 mb-2 px-3 py-1.5 rounded-full bg-primary/15 border border-primary/25 flex-row items-center space-x-1"
@@ -766,7 +785,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                     )}
 
                     {/* Attach Receipt Button */}
-                    <TouchableOpacity 
+                    <TouchableOpacity
                       onPress={handleAttachReceipt}
                       className={`mt-1 px-4 py-3 rounded-xl ${isDark ? 'bg-white/10' : 'bg-black/5'} flex-row items-center justify-center space-x-2`}
                     >
@@ -780,7 +799,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                       <View className="mt-3 items-start">
                         <View className="relative rounded-2xl overflow-hidden border border-outline-variant/20 shadow-sm w-28 h-28">
                           <Image source={{ uri: receiptImage }} className="w-full h-full" style={{ resizeMode: 'cover' }} />
-                          <TouchableOpacity 
+                          <TouchableOpacity
                             onPress={() => setReceiptImage(null)}
                             className="absolute top-2 right-2 bg-black/60 w-6 h-6 rounded-full items-center justify-center"
                           >
@@ -795,26 +814,30 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
             </View>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
 
-      {/* Floating Save Button */}
-      <View className="absolute bottom-8 left-0 right-0 px-8">
+      {/* Fixed action stays within the keyboard-aware layout. */}
+      <View className="px-6 pt-2 pb-4">
+        {showErrors && (amountError(watch('amount')) || !selectedAccountId || !selectedCategoryId || !validDate(selectedDateStr) || (watch('description') || '').length > 255) && <Text accessibilityRole="alert" style={{color:isDark?'#fecaca':'#991b1b', backgroundColor:isDark?'#391d25':'#fef2f2', borderRadius:12, padding:8, marginBottom:6, textAlign:'center'}}>Check the highlighted fields before saving.</Text>}
         <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityState={{ disabled: isSubmitting, busy: isSubmitting }}
           onPress={() => handleSubmit(onSubmit)()}
           disabled={isSubmitting}
           className={`w-full flex-row items-center justify-center space-x-3 py-4 rounded-[24px] shadow-2xl shadow-primary/30 ${isSubmitting ? 'bg-gray-400' : 'bg-primary'}`}
         >
-          <Text className="text-white font-headline font-bold text-lg">Save {transactionType === 'income' ? 'Income' : 'Expense'}</Text>
-          <CheckCircle size={20} color="white" />
+          <Text className="text-white font-headline font-bold text-lg">{isSubmitting ? 'Saving…' : transactionType === 'income' ? 'Save Income' : 'Save Expense'}</Text>
+          {isSubmitting ? <ActivityIndicator color="white" /> : <CheckCircle size={20} color="white" />}
         </TouchableOpacity>
       </View>
+      </KeyboardAvoidingView>
 
       <AccountPicker 
-        bottomSheetRef={accountSheetRef} 
+        bottomSheetRef={accountSheetRef}
+        type={transactionType}
         onSelect={(id, name) => {
+          accountChosen.current = true;
           setValue('account_id', id);
           setAccountName(name);
-          AsyncStorage.setItem(`last_used_account_id_${user?.id}`, id).catch(() => {});
         }} 
       />
       

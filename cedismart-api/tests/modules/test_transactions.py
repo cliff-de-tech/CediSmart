@@ -7,9 +7,9 @@ from httpx import AsyncClient
 from tests.conftest import assert_error_response, make_auth_headers
 
 
-async def _setup(client: AsyncClient, make_user) -> tuple:
+async def _setup(client: AsyncClient, make_user, *, phone: str = "+233201234567") -> tuple:
     """Create a user, account, and category; return (user, account_id, category_id, headers)."""
-    user = await make_user()
+    user = await make_user(phone=phone)
     headers = make_auth_headers(user.id)
 
     account_resp = await client.post(
@@ -368,3 +368,39 @@ async def test_parse_sms_expense_fallback(client: AsyncClient, make_user) -> Non
     assert float(body["amount"]) == 45.00
     assert body["transaction_type"] == "expense"
     assert body["description"] == "Telecel Bundle"
+
+
+async def test_find_saved_transaction_by_client_id_is_exact_and_private(
+    client: AsyncClient, make_user
+) -> None:
+    _, account_id, category_id, headers = await _setup(client, make_user)
+    _, other_account, other_category, other_headers = await _setup(
+        client, make_user, phone="+233245555555"
+    )
+    client_id = str(uuid.uuid4())
+    first = await client.post(
+        "/api/v1/transactions/",
+        json=_tx_payload(account_id, category_id, client_id=client_id),
+        headers=headers,
+    )
+    assert first.status_code == 201
+    for aid, cid, auth in [
+        (account_id, category_id, headers),
+        (other_account, other_category, other_headers),
+    ]:
+        created = await client.post(
+            "/api/v1/transactions/", json=_tx_payload(aid, cid), headers=auth
+        )
+        assert created.status_code == 201
+    path = f"/api/v1/transactions/?client_id={client_id}&per_page=1"
+    result = await client.get(path, headers=headers)
+    assert result.status_code == 200
+    assert result.json()["pagination"]["total"] == 1
+    assert result.json()["data"][0]["id"] == first.json()["id"]
+    other = await client.get(path, headers=other_headers)
+    assert other.status_code == 200
+    assert other.json()["data"] == []
+    assert (
+        await client.delete(f"/api/v1/transactions/{first.json()['id']}", headers=headers)
+    ).status_code in (200, 204)
+    assert (await client.get(path, headers=headers)).json()["data"] == []

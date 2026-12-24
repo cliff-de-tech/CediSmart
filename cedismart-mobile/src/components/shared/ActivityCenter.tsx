@@ -12,12 +12,12 @@ import { useThemeStore } from '../../stores/themeStore';
 import { appVersion, checkForUpdates } from '../../services/appUpdates';
 
 const changes = [
-  ['Reliable transaction history', 'Search and filter your full recorded history, including account, amount and date. Retry a failed load instead of losing your place.'],
-  ['Private offline transactions', 'Pending manual entries stay with the profile that owns them. Check waiting or failed entries and retry them without guessing or duplicating transactions.'],
-  ['Know when data is unavailable', 'Home, Accounts, Budgets and Reports distinguish loading, unavailable and last saved data from a real zero balance.'],
-  ['Complete monthly statements', 'PDF statements use all transactions in the selected month and the recorded income and expense totals.'],
-  ['Safer Android account deletion', 'Confirm the selected profile by typing DELETE before submitting.'],
-  ['Keep downloaded updates', 'If installing an already downloaded APK is interrupted, return to App & System and choose Install Update. Android still verifies and approves the installation.'],
+  ['A simpler Home', 'See spending this month first, add an expense in one tap, and review recent activity before budgets and tracked balances.'],
+  ['Faster expense recording', 'Enter the amount first. The form remembers your last saved account and shows required field errors where you can correct them.'],
+  ['Add an account without leaving the form', 'Create cash, MoMo or bank tracking inline. Enter an actual opening balance or choose to start tracking from zero.'],
+  ['Clear save and edit feedback', 'Return to Home with an expense or income saved notice and an Edit shortcut. Offline saves are clearly labelled until confirmed.'],
+  ['Easier corrections', 'Open a transaction to see the tracked account, edit the amount, notes, date or category, and pick a date from the calendar.'],
+  ['CediSmart 2.2.0', 'Build 5 includes the earlier history, offline privacy and update-download fixes.'],
 ];
 
 type Props = {
