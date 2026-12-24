@@ -12,6 +12,7 @@ import { useThemeStore } from '../../stores/themeStore';
 import { appVersion, checkForUpdates } from '../../services/appUpdates';
 
 const changes = [
+  ['Faster APK verification', 'Android verifies the SHA-256 checksum and signing certificate directly. Completed downloads interrupted before verification can be recovered, and you only redownload if you choose to.'],
   ['A simpler Home', 'See spending this month first, add an expense in one tap, and review recent activity before budgets and tracked balances.'],
   ['Faster expense recording', 'Enter the amount first. The form remembers your last saved account and shows required field errors where you can correct them.'],
   ['Add an account without leaving the form', 'Create cash, MoMo or bank tracking inline. Enter an actual opening balance or choose to start tracking from zero.'],

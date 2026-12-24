@@ -10,6 +10,7 @@ on:
           - preview-apk
           - preview-ota
           - preview-2.0.0-bridge
+          - preview-2.1.0-verification-hotfix
           - production-ota
 
 permissions:
@@ -33,6 +34,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Stage verification-only patch for installed 2.1.0 preview
+        if: inputs.release == 'preview-2.1.0-verification-hotfix'
+        run: bash scripts/stage-preview-verification-hotfix.sh
       - uses: actions/setup-node@v4
         with:
           node-version: "24"

@@ -1,9 +1,6 @@
 import { Alert, Linking, NativeModules, Platform } from 'react-native';
 import * as Updates from 'expo-updates';
 import * as FileSystem from 'expo-file-system/legacy';
-import { File, FileMode } from 'expo-file-system';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import axios from 'axios';
@@ -93,9 +90,10 @@ async function findApk() {
   return newerApk(response.data.assets, installed);
 }
 
-// The native module consumes a fixed cache path and may delete it when
-// verification or opening Android's installer fails. Keep the completed APK
-// separately in private persistent storage, without relying on that cache.
+// Keep the complete downloaded candidate in private persistent storage.
+// A saved candidate is not proof of integrity: Android's existing native
+// installer always checks SHA-256, package, version and signing certificate
+// on a disposable cache copy before handing anything to the OS installer.
 const downloadedKey = 'apk_downloaded_v1';
 const savedUri = () => FileSystem.documentDirectory && FileSystem.documentDirectory + 'cedismart-downloaded-update.apk';
 const cacheUri = () => FileSystem.cacheDirectory && FileSystem.cacheDirectory + 'cedismart-update.apk';
@@ -132,26 +130,20 @@ function sameApk(a: Apk | undefined, b: Apk) {
   return a?.code === b.code && a.digest === b.digest && (b.size === null || a.size === b.size);
 }
 
-// Stream the SHA-256 in bounded chunks; loading a 123 MB APK into JS memory
-// would be expensive on low-RAM phones. Native also checks digest, package,
-// version and signing certificate on every installation attempt.
-async function verifiedSize(uri: string, apk: Apk): Promise<number> {
+// Only check file completeness in JavaScript. Streaming a large APK through
+// Hermes was duplicating the native verification and could occupy the phone
+// for minutes. A matching size is not a security check; never launch an APK
+// directly or bypass ApkInstaller.install.
+async function completeSize(uri: string, apk: Apk): Promise<number> {
   const info = await FileSystem.getInfoAsync(uri);
-  if (!info.exists || info.isDirectory || !info.size ||
+  if (!info.exists || info.isDirectory || !Number.isSafeInteger(info.size) || info.size <= 0 ||
       (apk.size !== null && info.size !== apk.size)) throw new Error('Incomplete APK');
-  const handle = new File(uri).open(FileMode.ReadOnly);
-  try {
-    const hash = sha256.create();
-    let total = 0;
-    while (total < info.size) {
-      const data = await handle.readBytes(Math.min(1024 * 1024, info.size - total));
-      if (!data.length) throw new Error('Incomplete APK');
-      total += data.length;
-      hash.update(data);
-    }
-    if (total !== info.size || bytesToHex(hash.digest()) !== apk.digest) throw new Error('APK checksum mismatch');
-    return total;
-  } finally { handle.close(); }
+  return info.size;
+}
+async function rememberCandidate(uri: string, apk: Apk): Promise<Apk> {
+  const candidate = { ...apk, size: await completeSize(uri, apk) };
+  await AsyncStorage.setItem(downloadedKey, JSON.stringify(candidate));
+  return candidate;
 }
 
 let installing = false;
@@ -198,27 +190,22 @@ async function install(apk: Apk, reuse = false) {
       const file = await download.downloadAsync();
       if (!file || file.status !== 200) throw new Error('Download failed');
     }
-    setApkStatus({ ...apkStatus, phase: 'verifying', percent: 100 });
-    try {
-      const size = await verifiedSize(saved, apk);
-      const verified = { ...apk, size };
-      await AsyncStorage.setItem(downloadedKey, JSON.stringify(verified));
-      retained = verified;
-    } catch {
-      retained = undefined;
-      await discardSaved();
-      throw new Error('APK verification failed');
-    }
-    // Keep the verified original across restarts and native launch exceptions.
-    // The Android installer only sees a disposable copy.
+    // Record the candidate before the slow/interruptible installer step.
+    // It remains recoverable even if the app closes before verification.
+    retained = await rememberCandidate(saved, apk);
+    setApkStatus({ phase: 'verifying', build: apk.code, percent: 100,
+      bytesWritten: retained.size!, bytesExpected: retained.size });
     await FileSystem.deleteAsync(cache, { idempotent: true });
     await FileSystem.copyAsync({ from: saved, to: cache });
+    // Native verifies the SHA-256 digest, package ID, newer build number and
+    // installed-app signing certificate BEFORE opening Android's installer.
+    // NEVER substitute an Intent or a browser handoff for this native path.
     await installer.install(apk.code, apk.digest);
     markReady(retained, 'installer-opened');
   } catch {
     if (retained) {
       markReady(retained);
-      Alert.alert('Installation not opened', 'Your download is saved. Review Android’s installation message, then choose Install Update to retry. Android must still approve it.');
+      Alert.alert('Installation not opened', 'The download is saved. Android could not verify it or open the installer. Try Install Update again; if verification keeps failing, choose Redownload. Android must still approve installation.');
     } else {
       if (installer) await discardSaved().catch(() => {});
       setApkPhase('error', apk.code);
@@ -232,35 +219,35 @@ async function install(apk: Apk, reuse = false) {
 function offerApk(apk: Apk, saved = false) {
   if (saved) markReady(apk);
   Alert.alert(saved ? 'Android update downloaded' : 'Android update available', saved
-    ? 'The APK is already saved. Android will ask before installing it.'
+    ? 'The APK is already saved. Android will verify it before asking to install.'
     : installer ? 'Download the new CediSmart build? Android will ask before installing it.'
       : 'Download the new APK in your browser, then open the download to update CediSmart. Keep your current app installed.', [
     { text: 'Later', style: 'cancel' },
     { text: saved ? 'Install Update' : 'Download', onPress: () => void install(apk, saved) },
+    ...(saved ? [{ text: 'Redownload', onPress: () => void install(apk, false) }] : []),
   ]);
 }
 
 // Expo downloads compatible updates on launch and applies them on the next
 // launch. Never interrupt an active transaction with an automatic reload.
-// An older app version may have already downloaded the APK into the native
-// cache before this OTA arrived. Only adopt it if it matches the current
-// release byte-for-byte; a partial or unrelated file must never become ready.
+// Recover a complete-size candidate interrupted before the metadata write in
+// the old JavaScript verifier, or left in the legacy native cache. Size is
+// only a recovery hint: the native verifier rejects corruption or tampering
+// before Android ever receives the file.
 async function recoverPreviousDownload(apk: Apk): Promise<Apk | undefined> {
   const cache = cacheUri(), saved = savedUri();
   if (!installer || !cache || !saved || apk.size === null) return;
-  const info = await FileSystem.getInfoAsync(cache);
-  if (!info.exists || info.isDirectory || info.size !== apk.size) return;
   try {
-    const size = await verifiedSize(cache, apk);
+    // In particular, do not overwrite the saved download if verification
+    // was interrupted. Verify it natively only after explicit consent.
+    return await rememberCandidate(saved, apk);
+  } catch { /* no complete saved file */ }
+  try {
+    await completeSize(cache, apk);
     await FileSystem.deleteAsync(saved, { idempotent: true });
     await FileSystem.copyAsync({ from: cache, to: saved });
-    const recovered = { ...apk, size };
-    await AsyncStorage.setItem(downloadedKey, JSON.stringify(recovered));
-    return recovered;
-  } catch {
-    await FileSystem.deleteAsync(saved, { idempotent: true }).catch(() => {});
-    return;
-  }
+    return await rememberCandidate(saved, apk);
+  } catch { return; }
 }
 
 type NativeCheck = { apk?: Apk; saved: boolean; failed: boolean };
@@ -315,9 +302,9 @@ export async function checkForUpdates(pending: boolean) {
     Alert.alert('Development build', 'Check for updates from an installed preview or production build.');
     return;
   }
+  if (pending) return restartPrompt();
   const { apk, saved, failed: nativeFailed } = await checkNative().catch((): NativeCheck => ({ saved: false, failed: true }));
   if (apk) return offerApk(apk, saved);
-  if (pending) return restartPrompt();
   try {
     if (!Updates.isEnabled) throw new Error('Updates disabled');
     const update = await Updates.checkForUpdateAsync();
@@ -357,7 +344,7 @@ export function updateProgress(
         : `${mb(apk.bytesWritten)} of ${mb(apk.bytesExpected)}`,
     };
   }
-  if (apk.phase === 'verifying') return { label: 'Verifying Android update', percent: 100 };
+  if (apk.phase === 'verifying') return { label: 'Verifying Android update', percent: 100, detail: 'Checking integrity and signature on Android…' };
   if (apk.phase === 'preparing') return { label: 'Preparing download…', percent: null };
   if (ota.isDownloading) {
     const fraction = ota.downloadProgress;
@@ -368,7 +355,7 @@ export function updateProgress(
   }
   if (apk.phase === 'error') return { label: 'Download failed. Tap to retry.', percent: null };
   if (apk.phase === 'permission') return { label: 'Allow installation, then check again', percent: null };
-  if (apk.phase === 'ready' || apk.phase === 'installer-opened') return { label: 'Install Update', percent: 100, detail: 'Download saved · tap to install' };
+  if (apk.phase === 'ready' || apk.phase === 'installer-opened') return { label: 'Install Update', percent: 100, detail: 'Download saved · Android verifies on install' };
   if (apk.phase === 'browser') return { label: 'Check your browser downloads', percent: null };
   if (ota.isUpdatePending) return { label: 'Restart to update', percent: 100 };
   return null;
