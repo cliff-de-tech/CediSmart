@@ -16,7 +16,7 @@ from decimal import Decimal
 from typing import Any, cast
 
 import redis.asyncio as aioredis
-from sqlalchemy import case, func, select, text
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -283,8 +283,7 @@ async def get_trends_report(
 ) -> dict[str, Any]:
     """Month-over-month income/expense trend for the last N months ending at end_year/end_month.
 
-    Uses generate_series to ensure all months are present even if they
-    have zero transactions — prevents gaps in frontend charts.
+    Aggregate only the indexed date range, then fill gaps in the calendar.
     Amounts returned as "0.00" (never null) for empty months.
     """
     now = datetime.now(UTC)
@@ -306,21 +305,9 @@ async def get_trends_report(
 
     start_date = date(start_year, start_month, 1)
 
-    # generate_series produces one row per month — guarantees no gaps.
-    # Use a single generate_series call via a lateral subquery to avoid
-    # the set-returning-function-per-column cross-product issue.
-    month_col = func.generate_series(
-        start_date,
-        date(end_y, end_m, 1),
-        text("INTERVAL '1 month'"),
-    ).column_valued("m")
-
-    series = (
-        select(
-            func.extract("year", month_col).label("m_year"),
-            func.extract("month", month_col).label("m_month"),
-        )
-    ).subquery("months_series")
+    stop = date(end_y + end_m // 12, end_m % 12 + 1, 1)
+    year_col = func.extract("year", Transaction.transaction_date)
+    month_col = func.extract("month", Transaction.transaction_date)
 
     income_sum = func.coalesce(
         func.sum(
@@ -343,32 +330,35 @@ async def get_trends_report(
 
     stmt = (
         select(
-            series.c.m_year,
-            series.c.m_month,
+            year_col.label("m_year"),
+            month_col.label("m_month"),
             income_sum.label("income"),
             expense_sum.label("expense"),
         )
-        .outerjoin(
-            Transaction,
-            (func.extract("year", Transaction.transaction_date) == series.c.m_year)
-            & (func.extract("month", Transaction.transaction_date) == series.c.m_month)
-            & (Transaction.user_id == user_id)
-            & (Transaction.is_deleted.is_(False)),
+        .where(
+            Transaction.user_id == user_id,
+            Transaction.is_deleted.is_(False),
+            Transaction.transaction_date >= start_date,
+            Transaction.transaction_date < stop,
         )
-        .group_by(series.c.m_year, series.c.m_month)
-        .order_by(series.c.m_year, series.c.m_month)
+        .group_by(year_col, month_col)
     )
 
     rows = (await db.execute(stmt)).all()
+    totals = {
+        (int(row.m_year), int(row.m_month)): (Decimal(str(row.income)), Decimal(str(row.expense)))
+        for row in rows
+    }
 
     months_list = []
-    for row in rows:
-        inc = Decimal(str(row.income))
-        exp = Decimal(str(row.expense))
+    for offset in range(months):
+        year, month_index = divmod(start_year * 12 + start_month - 1 + offset, 12)
+        month = month_index + 1
+        inc, exp = totals.get((year, month), (Decimal(0), Decimal(0)))
         months_list.append(
             {
-                "year": int(row.m_year),
-                "month": int(row.m_month),
+                "year": year,
+                "month": month,
                 "income": str(inc.quantize(Decimal("0.01"))),
                 "expense": str(exp.quantize(Decimal("0.01"))),
                 "net": str((inc - exp).quantize(Decimal("0.01"))),
