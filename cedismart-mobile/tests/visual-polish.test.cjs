@@ -12,7 +12,7 @@ function load(name) {
 const {budgetWarnings, plannedDailyAllowance} = load('budgetPresentation');
 const {categoryGlyph, categoryTint, categoryGridColumns} = load('categoryPresentation');
 const {adjacentMonth, topExpenseCategories, reportNumber, monthlyTakeaway} = load('reportPresentation');
-const {SETTINGS_SECTIONS,sectionScrollOffset} = load('settingsNavigation');
+const {SETTINGS_SECTIONS,sectionScrollOffset,visibleSettingsSections} = load('settingsNavigation');
 const now = new Date(2026,11,24);
 const budget = (id, percent, alert=80, period={year:2026,month:12}) => ({id, category:{name:id},budgeted_amount:'100',spent_amount:String(percent),percentage_used: String(percent),alert_at_percent:alert,period});
 
@@ -89,4 +89,17 @@ test('transaction details have accessible activation and a privacy-safe label, w
   assert.match(card,/onAccessibilityTap=\{onPress\}/);
   assert.match(card,/reduceMotion: ReduceMotion.System/);
   assert.match(home,/hideBalances \? 'amount hidden' : formatGHS\(item.amount\)/);
+});
+
+test('Settings shows four section shortcuts initially and can reveal or collapse the remaining six',()=>{
+  const source=fs.readFileSync('src/screens/settings/SettingsScreen.tsx','utf8');
+  const notes=fs.readFileSync('src/components/shared/ActivityCenter.tsx','utf8');
+  assert.deepEqual(Array.from(visibleSettingsSections(false),s=>s[0]),['profile','accounts','appearance','security']);
+  assert.deepEqual(Array.from(visibleSettingsSections(true),s=>s[0]),Array.from(SETTINGS_SECTIONS,s=>s[0]));
+  assert.equal(visibleSettingsSections(false).length,4);
+  assert.match(source,/\[sectionsExpanded, setSectionsExpanded\] = useState\(false\)/);
+  assert.match(source,/visibleSettingsSections\(sectionsExpanded\)\.map/);
+  assert.match(source,/setSectionsExpanded\(expanded => !expanded\)/);
+  assert.match(source,/accessibilityState=\{\{ expanded: sectionsExpanded \}\}/);
+  assert.match(notes,/Less clutter in Settings/);
 });

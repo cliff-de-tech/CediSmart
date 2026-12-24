@@ -1,4 +1,4 @@
-import { SETTINGS_SECTIONS, sectionScrollOffset, type SettingsSection } from '../../utils/settingsNavigation';
+import { visibleSettingsSections, sectionScrollOffset, type SettingsSection } from '../../utils/settingsNavigation';
 import { useAccessibilityPreferences } from '../../providers/AccessibilityPreferences';
 import { loadMonthlyStatement, fetchTransactionPages } from '../../services/monthlyStatement';
 import { ActivityCenter } from '../../components/shared/ActivityCenter';
@@ -18,7 +18,7 @@ import * as WebBrowser from 'expo-web-browser';
 import { useAuthStore } from '../../stores/authStore';
 import { queueFor, useOfflineStore } from '../../stores/offlineStore';
 import { useThemeStore } from '../../stores/themeStore';
-import { User, Shield, Database, LogOut, Trash2, ChevronRight, Smartphone, Landmark, Award, Sun, SunMoon, Moon, Bell, ShieldCheck, Users, Plus, Wifi, WifiOff, RefreshCw, FileSpreadsheet, FileText, Info, X, Check, Bug, HelpCircle, MessageSquare, Headphones, Search, Mic, Sparkles, BookOpen, ExternalLink, PieChart, ArrowUp } from 'lucide-react-native';
+import { User, Shield, Database, LogOut, Trash2, ChevronRight, Smartphone, Landmark, Award, Sun, SunMoon, Moon, Bell, ShieldCheck, Users, Plus, Wifi, WifiOff, RefreshCw, FileSpreadsheet, FileText, Info, X, Check, Bug, HelpCircle, MessageSquare, Headphones, Search, Mic, Sparkles, BookOpen, ExternalLink, PieChart, ArrowUp, ChevronDown, ChevronUp } from 'lucide-react-native';
 import { BottomSheetBackdrop, BottomSheetScrollView, BottomSheetTextInput } from '@gorhom/bottom-sheet';
 import BottomSheet from '../../components/shared/AppBottomSheet';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -208,6 +208,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
   // offsets follow the real layout (including large fonts and profile cards).
   const { reduceMotion } = useAccessibilityPreferences();
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('');
+  const [sectionsExpanded, setSectionsExpanded] = useState(false);
   const settingsSearchInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const settingsScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const sectionOffsets = useRef<Partial<Record<SettingsSection, number>>>({});
@@ -1702,10 +1703,21 @@ const SettingsScreen = ({ navigation, route }: any) => {
           {!normalizedSearch && <View style={{gap:8,marginBottom:20}}>
             <Text accessibilityRole="header" style={{fontSize:14,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c'}}>Jump to a section</Text>
             <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
-              {SETTINGS_SECTIONS.map(([id,label]) => <TouchableOpacity key={id} accessibilityRole="button" accessibilityLabel={`Jump to ${label}`} onPress={() => jumpToSection(id)}
+              {visibleSettingsSections(sectionsExpanded).map(([id,label]) => <TouchableOpacity key={id} accessibilityRole="button" accessibilityLabel={`Jump to ${label}`} onPress={() => jumpToSection(id)}
                 style={{minHeight:44,justifyContent:'center',paddingHorizontal:12,paddingVertical:8,borderRadius:14,borderWidth:1,borderColor:isDark?'#496456':'#c4ded0',backgroundColor:isDark?'#173529':'#e9f5ed'}}>
                 <Text style={{fontSize:13,fontWeight:'700',color:isDark?'#a4f3b9':'#086143'}}>{label}</Text>
               </TouchableOpacity>)}
+              <TouchableOpacity
+                key="toggle-sections"
+                accessibilityRole="button"
+                accessibilityLabel={sectionsExpanded ? 'See less' : 'See more'}
+                accessibilityHint={sectionsExpanded ? 'Show only the first four section shortcuts' : 'Reveal the remaining section shortcuts'}
+                accessibilityState={{ expanded: sectionsExpanded }}
+                onPress={() => setSectionsExpanded(expanded => !expanded)}
+                style={{minHeight:44,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:6,paddingHorizontal:12,paddingVertical:8,borderRadius:14,borderWidth:1,borderColor:isDark?'#496456':'#c4ded0'}}>
+                <Text style={{fontSize:13,fontWeight:'700',color:isDark?'#a4f3b9':'#086143'}}>{sectionsExpanded ? 'See less' : 'See more'}</Text>
+                {sectionsExpanded ? <ChevronUp size={16} color={isDark?'#a4f3b9':'#086143'} /> : <ChevronDown size={16} color={isDark?'#a4f3b9':'#086143'} />}
+              </TouchableOpacity>
             </View>
           </View>}
 

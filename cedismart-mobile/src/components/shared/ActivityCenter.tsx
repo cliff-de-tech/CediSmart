@@ -13,6 +13,7 @@ import type { BudgetWarning } from '../../utils/budgetPresentation';
 import { appVersion, checkForUpdates } from '../../services/appUpdates';
 
 const changes = [
+  ['Less clutter in Settings', 'Four section shortcuts appear by default. Tap See more to reveal all sections, or See less to collapse them.'],
   ['A cleaner Home', 'Home only shows a budget warning when spending approaches a limit. All budgets and the planned daily allowance now live in Budgets.'],
   ['Reports that explain your spending', 'Start with a monthly takeaway and readable expense categories, then explore trends and export your statement.'],
   ['Easier navigation and readability', 'Jump directly to Settings sections, recognize categories by distinct icons, and use larger touch targets and adaptable text.'],
