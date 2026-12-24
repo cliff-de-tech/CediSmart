@@ -385,3 +385,50 @@ test('Android download, verification and errors have separate states', () => {
   assert.equal(updateProgress({...apk, phase:'verifying'},ota).percent,100);
   assert.equal(updateProgress({...apk, phase:'error'},ota).percent,null);
 });
+
+test('wallet sync shows pending alerts offline before account queries resolve, then refreshes after reconnect', async () => {
+  let network, event, dispose, connected = false;
+  const state = {};
+  const refreshed = [];
+  const receiver = {
+    pendingWalletAlerts: async owner => [{id:'a',provider:'MTN',owner}],
+  };
+  const {useWalletSync} = load('../hooks/useWalletSync', {
+    react: {useEffect: start=>{dispose=start();}},
+    '@react-native-community/netinfo': {default:{
+      fetch: async()=>({isConnected:connected}),
+      addEventListener: callback=>{network=callback;return ()=>{};},
+    }},
+    'react-native': {
+      NativeModules:{MomoSyncModule:receiver}, Platform:{OS:'android'},
+      PermissionsAndroid:{PERMISSIONS:{RECEIVE_SMS:'sms'},check:async()=>true},
+      AppState:{addEventListener:()=>({remove(){}})},
+      DeviceEventEmitter:{addListener:(_name,fn)=>{event=fn;return {remove(){}};}},
+    },
+    '@tanstack/react-query': {
+      useQuery:()=>({data:undefined}),
+      useQueryClient:()=>({invalidateQueries:({queryKey})=>refreshed.push(queryKey[0])}),
+    },
+    '../api/client': {getActiveTokens:async()=>assert.fail('Do not exchange tokens while offline')},
+    '../stores/authStore': {useAuthStore: select=>select({user:{id:'p',has_premium_access:true}})},
+    '../services/walletSync': {
+      useWalletStatus:{setState:edit=>Object.assign(state,edit)},
+      showWalletStatus:message=>{state.message=message;},
+    },
+  });
+  useWalletSync();
+  network({isConnected:false});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(state.pendingAlerts[0].owner,'p');
+  assert.equal(state.connection,'offline');
+  assert.equal(state.permission,'allowed');
+  connected=true;
+  network({isConnected:true});
+  assert.ok(refreshed.includes('accounts'));
+  receiver.pendingWalletAlerts=async()=>[];
+  event('Wallet transaction synced.');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(state.pendingAlerts.length,0);
+  assert.ok(refreshed.includes('transactions'));
+  dispose();
+});

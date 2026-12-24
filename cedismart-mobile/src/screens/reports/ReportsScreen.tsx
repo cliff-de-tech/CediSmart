@@ -1,3 +1,4 @@
+import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useMemo, useCallback } from 'react';
 import { GlassSurface } from '../../components/glass/GlassSurface';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -9,7 +10,6 @@ import { ChevronLeft, ChevronRight, PieChart as PieIcon, TrendingUp, ArrowDownCi
 import { useThemeStore } from '../../stores/themeStore';
 import { useAuthStore } from '../../stores/authStore';
 import apiClient from '../../api/client';
-import { formatGHS } from '../../utils/currency';
 import { CoinBackground } from '../../components/shared/CoinBackground';
 import { generateAndSharePdfStatement } from '../../utils/statementGenerator';
 import * as Haptics from 'expo-haptics';
@@ -19,6 +19,7 @@ const ReportsScreen = () => {
   const { clearance: tabBarClearance } = useGlassTabBarMetrics();
   const theme = useThemeStore((state) => state.theme);
   const isDark = theme === 'dark';
+  const { hidden: hideBalances, formatGHS } = usePrivacy();
   const user = useAuthStore((state) => state.user);
   const [currentDate, setCurrentDate] = useState(new Date());
   const year = currentDate.getFullYear();
@@ -158,7 +159,7 @@ const ReportsScreen = () => {
         dataPointText: formatGHS(m.expense),
       };
     });
-  }, [trendData]);
+  }, [trendData, formatGHS]);
 
   // Calculate exact inner plot width so grid lines & x-axis labels stay strictly inside the GlassSurface card
   // Outer padding: 24*2 = 48, Card padding: 20*2 = 40, Y-axis label width: 38
@@ -343,6 +344,7 @@ const ReportsScreen = () => {
                       noOfSections={3}
                       barBorderRadius={6}
                       frontColor="#16A34A"
+                      hideYAxisText={hideBalances}
                       yAxisThickness={0}
                       xAxisThickness={0}
                       yAxisLabelWidth={38}
@@ -380,6 +382,7 @@ const ReportsScreen = () => {
                       dataPointsColor={isDark ? '#86efac' : '#0A6E4A'}
                       dataPointsRadius={3.5}
                       noOfSections={3}
+                      hideYAxisText={hideBalances}
                       yAxisThickness={0}
                       xAxisThickness={1}
                       xAxisColor={isDark ? 'rgba(74, 222, 128, 0.35)' : 'rgba(10, 110, 74, 0.25)'}

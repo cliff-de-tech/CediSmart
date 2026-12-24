@@ -1,3 +1,4 @@
+import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useRef, useMemo, useCallback, useEffect } from 'react';
 import { GlassSheetBackground } from '../../components/glass/GlassSheetBackground';
 import { GlassButton } from '../../components/glass/GlassButton';
@@ -15,7 +16,6 @@ import { useThemeStore } from '../../stores/themeStore';
 import { useAuthStore } from '../../stores/authStore';
 import { AndroidSmsSetup } from './AndroidSmsSetup';
 import apiClient from '../../api/client';
-import { formatGHS } from '../../utils/currency';
 import { CoinBackground } from '../../components/shared/CoinBackground';
 import { SupportModal } from '../../components/shared/SupportModal';
 import { useFocusEffect } from '@react-navigation/native';
@@ -115,6 +115,7 @@ const maskPhone = (phone?: string) => {
 const AccountsScreen = ({ navigation, route }: any) => {
   const theme = useThemeStore((state) => state.theme);
   const isDark = theme === 'dark';
+  const { hidden: hideBalances, formatGHS } = usePrivacy();
   const queryClient = useQueryClient();
   const bottomSheetRef = useRef<BottomSheet>(null);
   const cashSheetRef = useRef<BottomSheet>(null);
@@ -934,7 +935,7 @@ const AccountsScreen = ({ navigation, route }: any) => {
                     keyboardType="decimal-pad"
                     placeholder="0.00"
                     placeholderTextColor={isDark ? '#4b5563' : '#D1D5DB'}
-                    value={startingBalance}
+                    secureTextEntry={hideBalances} value={startingBalance}
                     onChangeText={setStartingBalance}
                   />
                 </View>
@@ -990,7 +991,7 @@ const AccountsScreen = ({ navigation, route }: any) => {
                   keyboardType="decimal-pad"
                   placeholder="0.00"
                   placeholderTextColor={isDark ? '#4b5563' : '#D1D5DB'}
-                  value={cashInput}
+                  secureTextEntry={hideBalances} value={cashInput}
                   onChangeText={(val) => setCashInput(val)}
                 />
               </View>

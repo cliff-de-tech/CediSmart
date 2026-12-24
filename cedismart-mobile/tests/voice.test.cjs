@@ -367,3 +367,59 @@ test('recent playback monitoring drops earlier speaker audio before handing over
   assert.ok(Buffer.from(v.turnAudio(),'base64').length<=44+2000*32);
   assert.ok(mic(v,800,0.0001).shouldSend);
 });
+
+const { transcript, reconcile } = loadTS('src/services/conversations.ts', {
+  './supportUi': loadTS('src/services/supportUi.ts'),
+});
+
+test('cloud conversations omit attachments, actions, stopped turns and internal notices', () => {
+  const messages = [
+    {id:'default_greeting',role:'model',content:'Welcome'},
+    {id:'u',role:'user',content:'[Attached: bill.jpg] What was this?',image_base64:'bytes'},
+    {id:'bad',role:'user',content:'draft',status:'failed'},
+    {id:'diag_12',role:'model',content:'private'},
+    {id:'stop',role:'user',content:'cancelled',stopped:true},
+    {id:'file',role:'user',content:'file:///receipt.png'},
+    {id:'m',role:'model',content:'Food [PROPOSED_TRANSACTION: {"amount":5}]',actions:['save']},
+  ];
+  assert.deepEqual(JSON.parse(JSON.stringify(transcript(messages))), [
+    {id:'u',role:'user',content:'What was this?'}, {id:'m',role:'model',content:'Food'},
+  ]);
+});
+
+test('merging chat history twice keeps local cards, outgoing messages and remote deletions', () => {
+  const local = [{id:'a',messages:[{id:'1',savedCards:['x']},{id:'3',status:'sending'}]}, {id:'b',messages:[]}];
+  const remote = [{id:'b',deleted:true},{id:'a',messages:[{id:'1',content:'one'},{id:'2',content:'two'}],pinned:true}];
+  const merged = reconcile(reconcile(local,remote),remote);
+  assert.equal(merged.length,1);
+  assert.equal(merged[0].pinned,true);
+  assert.equal(merged[0].messages.map(m=>m.id).join(','),'1,2,3');
+  assert.equal(merged[0].messages[0].savedCards[0],'x');
+});
+
+test('a queued chat delete replaces unsent text and only retries on the same account', async () => {
+  const storage = new Map();
+  let user = 'a', online = false;
+  const sent = [];
+  const {syncChats} = loadTS('src/services/accountSync.ts',{
+    react:{},'react-native':{},'@tanstack/react-query':{},
+    '../stores/authStore':{ useAuthStore:{getState:()=>({user:{id:user}})} },
+    '@react-native-async-storage/async-storage':{__esModule:true,default:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}},
+    '../api/client':{__esModule:true,default:{put:async (url, data)=>{if (!online) throw Error('offline'); sent.push(data);}}},
+  });
+  await assert.rejects(syncChats('a','id',{messages:[{content:'private'}]}),/offline/);
+  await assert.rejects(syncChats('a','id',{deleted:true}),/offline/);
+  assert.doesNotMatch([...storage.values()][0],/private/);
+  online=true; user='b';
+  await syncChats('a');
+  assert.equal(sent.length,0);
+  user='a';
+  await syncChats('a');
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)),[{owner:'a',deleted:true}]);
+});
+
+test('old local lines stay before a rolling cloud window', () => {
+  const local = [{id:'a',messages:[{id:'older'},{id:'middle'}]}];
+  const remote = [{id:'a',messages:[{id:'middle'},{id:'newest'}]}];
+  assert.equal(reconcile(local,remote)[0].messages.map(m=>m.id).join(','),'older,middle,newest');
+});

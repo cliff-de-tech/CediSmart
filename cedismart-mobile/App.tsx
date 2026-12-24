@@ -1,3 +1,4 @@
+import { useAccountSync } from './src/services/accountSync';
 import { automaticUpdateCheck } from './src/services/appUpdates';
 import { useWalletSync } from './src/hooks/useWalletSync';
 import React, { useEffect } from 'react';
@@ -46,7 +47,7 @@ void AsyncStorage.getItem(QUERY_CACHE_STORAGE_KEY)
       if (Array.isArray(entry.queryKey) && entry.data !== undefined) {
         // Only seed if live network data hasn't arrived yet
         if (queryClient.getQueryData(entry.queryKey) === undefined) {
-          queryClient.setQueryData(entry.queryKey, entry.data);
+          queryClient.setQueryData(entry.queryKey, entry.data, { updatedAt: 1 });
         }
       }
     }
@@ -86,6 +87,7 @@ queryClient.getQueryCache().subscribe((event) => {
 
 function WalletSync() {
   useWalletSync();
+  useAccountSync();
   return null;
 }
 

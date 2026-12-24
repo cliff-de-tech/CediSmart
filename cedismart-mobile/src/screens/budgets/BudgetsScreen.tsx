@@ -1,3 +1,4 @@
+import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useRef, useMemo, useCallback, useEffect } from 'react';
 import { GlassSheetBackground } from '../../components/glass/GlassSheetBackground';
 import { GlassButton } from '../../components/glass/GlassButton';
@@ -12,7 +13,6 @@ import BottomSheet from '../../components/shared/AppBottomSheet';
 import { PieChart, Plus, ChevronDown, Tag, Trash2, Headphones } from 'lucide-react-native';
 import { useThemeStore } from '../../stores/themeStore';
 import apiClient from '../../api/client';
-import { formatGHS } from '../../utils/currency';
 import CategoryPicker from '../../components/shared/CategoryPicker';
 import { CoinBackground } from '../../components/shared/CoinBackground';
 import { SupportModal } from '../../components/shared/SupportModal';
@@ -44,6 +44,7 @@ const BudgetsScreen = () => {
   const { clearance: tabBarClearance } = useGlassTabBarMetrics();
   const theme = useThemeStore((state) => state.theme);
   const isDark = theme === 'dark';
+  const { hidden: hideBalances, formatGHS } = usePrivacy();
   const queryClient = useQueryClient();
   const bottomSheetRef = useRef<BottomSheet>(null);
   const categoryPickerRef = useRef<BottomSheet>(null);
@@ -391,7 +392,7 @@ const BudgetsScreen = () => {
                       keyboardType="decimal-pad"
                       placeholder="0.00"
                       placeholderTextColor={theme === 'dark' ? '#6b7280' : '#9ca3af'}
-                      value={amount}
+                      secureTextEntry={hideBalances} value={amount}
                       onChangeText={setAmount}
                     />
                   </View>

@@ -80,7 +80,7 @@ export const useOfflineSync = () => {
                     if (ratio >= 1.0) {
                       await triggerLocalNotification(
                         'Budget Limit Exceeded! ⚠️',
-                        `Sync Alert: You have spent ₵${spent.toFixed(2)} of your ₵${limit.toFixed(2)} budget on ${matchedBudget.category?.name || 'this category'}.`
+                        `You reached your budget limit for ${matchedBudget.category?.name || 'this category'}.`
                       );
                     } else if (ratio >= alertAtThreshold) {
                       await triggerLocalNotification(

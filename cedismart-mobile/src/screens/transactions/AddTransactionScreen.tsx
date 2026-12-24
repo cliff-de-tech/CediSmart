@@ -1,3 +1,4 @@
+import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useRef, useEffect } from 'react';
 import { GlassButton } from '../../components/glass/GlassButton';
 import { GlassSurface } from '../../components/glass/GlassSurface';
@@ -53,6 +54,7 @@ const formatSelectedDateLabel = (dateStr: string) => {
 const AddTransactionScreen = ({ navigation, route }: any) => {
   const theme = useThemeStore((state) => state.theme);
   const isDark = theme === 'dark';
+  const { hidden: hideBalances, formatGHS } = usePrivacy();
   const accountSheetRef = useRef<BottomSheet>(null);
   const categorySheetRef = useRef<BottomSheet>(null);
   const [accountName, setAccountName] = useState('Select Account');
@@ -317,7 +319,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
                       await triggerLocalNotification(
                         'Budget Limit Exceeded! ⚠️',
-                        `You have spent ₵${spent.toFixed(2)} of your ₵${limit.toFixed(2)} budget on ${matchedBudget.category?.name || 'this category'}.`
+                        `You have spent ${formatGHS(spent)} of your ${formatGHS(limit)} budget on ${matchedBudget.category?.name || 'this category'}.`
                       );
                     } else if (ratio >= alertAtThreshold) {
                       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
@@ -497,6 +499,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                       placeholderTextColor={isDark ? '#374151' : '#D1D5DB'}
                       keyboardType="decimal-pad"
                       value={value}
+                      secureTextEntry={hideBalances}
                       onChangeText={(text) => handleAmountChange(text, onChange)}
                       onBlur={onBlur}
                       autoFocus

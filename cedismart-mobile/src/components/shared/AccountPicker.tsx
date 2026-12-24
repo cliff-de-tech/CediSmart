@@ -1,3 +1,4 @@
+import { usePrivacy } from '../../stores/privacyStore';
 import React, { useMemo, useCallback, useState } from 'react';
 import { GlassSheetBackground } from '../glass/GlassSheetBackground';
 import { View, Text, TouchableOpacity, ActivityIndicator, TextInput, Alert } from 'react-native';
@@ -7,7 +8,6 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useThemeStore } from '../../stores/themeStore';
 import apiClient from '../../api/client';
 import { Landmark, Wallet, Smartphone, Plus, Check } from 'lucide-react-native';
-import { formatGHS } from '../../utils/currency';
 import * as Haptics from 'expo-haptics';
 
 interface Account {
@@ -26,6 +26,7 @@ interface AccountPickerProps {
 const AccountPicker: React.FC<AccountPickerProps> = ({ bottomSheetRef, onSelect }) => {
   const theme = useThemeStore((state) => state.theme);
   const isDark = theme === 'dark';
+  const { hidden: hideBalances, formatGHS } = usePrivacy();
   const queryClient = useQueryClient();
   const snapPoints = useMemo(() => ['60%', '92%'], []);
 

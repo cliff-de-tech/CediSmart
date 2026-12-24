@@ -1,3 +1,5 @@
+import { ActivityCenter } from '../../components/shared/ActivityCenter';
+import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { GlassSheetBackground } from '../../components/glass/GlassSheetBackground';
 import { GlassSurface } from '../../components/glass/GlassSurface';
@@ -31,7 +33,6 @@ import { UpdateProgress, useUpdateProgress } from '../../components/shared/Updat
 import { appVersion, checkForUpdates, updateMode } from '../../services/appUpdates';
 import { useOfflineSync } from '../../hooks/useOfflineSync';
 import PINPad from '../../components/shared/PINPad';
-import { formatGHS } from '../../utils/currency';
 import apiClient, { setActiveTokens, clearActiveSession } from '../../api/client';
 import { requestNotificationPermissions, triggerLocalNotification } from '../../utils/notifications';
 import { SupportModal } from '../../components/shared/SupportModal';
@@ -602,6 +603,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
   // Theme & Notifications States
   const { theme, themeMode, setThemeMode, setTheme } = useThemeStore();
   const isDark = theme === 'dark';
+  const { hidden: hideBalances, toggle: togglePrivacy, formatGHS } = usePrivacy();
 
   // Dynamic calculation of trial days remaining so countdown is always live & accurate
   const effectiveTrialDays = useMemo(() => {
@@ -2340,6 +2342,8 @@ const SettingsScreen = ({ navigation, route }: any) => {
           <View className="mt-6">
             <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest mb-3 ml-1`}>App & System</Text>
             <SettingsGroup>
+              <SettingItem icon={Shield} title="Privacy mode" value="Hide amounts across CediSmart" onPress={togglePrivacy}
+                rightElement={<Switch accessibilityLabel="Privacy mode" value={hideBalances} onValueChange={togglePrivacy} />} />
               <SettingItem
                 icon={RefreshCw}
                 color={isDark ? '#4ade80' : '#0d631b'}
@@ -2351,6 +2355,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
                   <UpdateProgress progress={progress} dark={isDark} busy={active} />
                 )}
               </SettingItem>
+              <SettingItem icon={Sparkles} title="Release notes" value={appVersion} rightElement={<ActivityCenter releaseOnly />} />
               <SettingItem icon={Sparkles} title="Update Mode" value={updateMode} isLast />
             </SettingsGroup>
           </View>

@@ -13,7 +13,7 @@ function openSettings() {
 export function AndroidSmsSetup() {
   const isDark = useThemeStore(state => state.theme === 'dark');
   const user = useAuthStore(state => state.user);
-  const { permission, connection, error, message } = useWalletStatus();
+  const { permission, connection, error, message, pendingAlerts } = useWalletStatus();
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const allowed = permission === 'allowed';
@@ -56,16 +56,19 @@ export function AndroidSmsSetup() {
   return (
     <View>
       <Text className={`text-sm leading-5 ${body}`}>
-        SMS access lets CediSmart receive new texts. It sends matching MTN MoMo, Telecel Cash and AT Money confirmations to your CediSmart account. Older messages stay in your inbox.
+        SMS access lets CediSmart receive new texts. It sends matching MTN MoMo, Telecel Cash and AT Money confirmations to your CediSmart account. Matching confirmations are encrypted on this phone until synced. Older messages stay in your inbox.
       </Text>
       <View className={`my-4 p-4 rounded-2xl ${isDark ? 'bg-emerald-500/10' : 'bg-emerald-50'}`} accessibilityLiveRegion="polite">
         <Text className={`font-bold text-base ${isDark ? 'text-white' : 'text-charcoal'}`}>
           {allowed ? 'SMS access allowed' : permission === 'off' ? 'SMS access is off' : 'Check SMS access'}
         </Text>
         <Text className={`text-sm mt-1 leading-5 ${body}`}>
-          {error || (ready ? 'Wallet sync ready for new confirmations.' : working ? 'Connecting wallet…' : 'Open Permissions → SMS → Allow in app settings.')}
+          {connection === 'offline' && allowed
+            ? 'Offline. Previously connected wallets keep new alerts on this phone until you reconnect.'
+            : error || (ready ? 'Wallet sync ready for new confirmations.' : working ? 'Connecting wallet…' : 'Open Permissions → SMS → Allow in app settings.')}
         </Text>
-        {ready && !!message && <Text className={`text-xs mt-2 ${body}`}>Last result · {message}</Text>}
+        {!!pendingAlerts.length && <Text style={{ color: isDark ? '#ffdb8a' : '#84440a', marginTop: 6 }}>{pendingAlerts.length} saved on this phone · retries automatically</Text>}
+        {!!message && <Text className={`text-xs mt-2 ${body}`}>Last result · {message}</Text>}
       </View>
       {!allowed && (
         <Text className={`text-sm leading-5 mb-4 ${body}`}>

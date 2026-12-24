@@ -1,3 +1,6 @@
+import { ActivityCenter } from '../../components/shared/ActivityCenter';
+import { useWalletStatus } from '../../services/walletSync';
+import { usePrivacy } from '../../stores/privacyStore';
 import React, { useMemo, useRef, useCallback, useState, useEffect } from 'react';
 import { GlassSheetBackground } from '../../components/glass/GlassSheetBackground';
 import { GlassButton } from '../../components/glass/GlassButton';
@@ -11,7 +14,6 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useAuthStore } from '../../stores/authStore';
 import { useThemeStore } from '../../stores/themeStore';
 import { useOfflineStore } from '../../stores/offlineStore';
-import { formatGHS } from '../../utils/currency';
 import { Plus, Tag, Landmark, Smartphone, ShieldCheck, Award, Search, Sparkles, Trash2, Users, SlidersHorizontal, Eye, EyeOff, Clock, RefreshCw, Edit3, X, Headphones, ArrowUpRight, ArrowDownRight, Calendar, Zap, RotateCcw, Check } from 'lucide-react-native';
 import { useOfflineSync } from '../../hooks/useOfflineSync';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -67,6 +69,7 @@ const DashboardScreen = ({ navigation }: any) => {
   const { user, logout, savedAccounts, loadSavedAccounts, removeSavedAccount, login } = useAuthStore();
   const theme = useThemeStore((state) => state.theme);
   const isDark = theme === 'dark';
+  const { hidden: hideBalances, toggle: togglePrivacy, formatGHS } = usePrivacy();
   const queryClient = useQueryClient();
   const { pendingCount, syncTransactions } = useOfflineSync();
   const { queue: offlineQueue, removeTransactions: removeOfflineTransactions } = useOfflineStore();
@@ -104,9 +107,10 @@ const DashboardScreen = ({ navigation }: any) => {
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricType, setBiometricType] = useState<'face' | 'fingerprint' | null>(null);
   const [accountAvatars, setAccountAvatars] = useState<Record<string, string>>({});
-  const [hideBalances, setHideBalances] = useState(false);
+
 
   // Smart Clipboard MoMo SMS Sniffer state
+  const pendingAlerts = useWalletStatus(s => s.pendingAlerts);
   const [sniffedSms, setSniffedSms] = useState<{
     rawSms: string;
     amount: string;
@@ -121,21 +125,9 @@ const DashboardScreen = ({ navigation }: any) => {
   const [hiddenTxIds, setHiddenTxIds] = useState<Set<string>>(new Set());
   const [undoTx, setUndoTx] = useState<{ tx: Transaction; timeoutId: any; secondsLeft: number } | null>(null);
 
-  useEffect(() => {
-    if (user?.id) {
-      AsyncStorage.getItem(`hide_balances_${user.id}`).then((val) => {
-        setHideBalances(val === 'true');
-      });
-    }
-  }, [user?.id]);
-
-  const toggleHideBalances = async () => {
-    if (user?.id) {
-      const newVal = !hideBalances;
-      setHideBalances(newVal);
-      await AsyncStorage.setItem(`hide_balances_${user.id}`, newVal ? 'true' : 'false');
-      Haptics.selectionAsync().catch(() => {});
-    }
+  const toggleHideBalances = () => {
+    togglePrivacy();
+    Haptics.selectionAsync().catch(() => {});
   };
 
   // All Transactions Search, Filter & Pagination state
@@ -940,6 +932,7 @@ const DashboardScreen = ({ navigation }: any) => {
           )}
         </View>
         <View className="flex-row items-center">
+          <ActivityCenter key={user?.id} transactions={transactions} budgets={budgets || []}/>
           <TouchableOpacity
             activeOpacity={0.78}
             accessibilityRole="button"
@@ -1416,6 +1409,15 @@ const DashboardScreen = ({ navigation }: any) => {
               </TouchableOpacity>
             </View>
 
+            {pendingAlerts.length > 0 && (
+              <View style={{ padding: 16, borderRadius: 18, backgroundColor: isDark ? '#49391f' : '#fff4d6', gap: 5, marginBottom: 12 }}>
+                <Text style={{ color: isDark ? '#ffdf9e' : '#78410d', fontWeight: '700' }}>{pendingAlerts.length} wallet {pendingAlerts.length === 1 ? 'alert' : 'alerts'} saved offline</Text>
+                {pendingAlerts.slice(0, 3).map(alert => <Text key={alert.id} style={{ color: isDark ? '#ffdf9e' : '#78410d' }}>
+                  {alert.provider}{alert.received ? ' · ' + new Date(alert.received).toLocaleString() : ''}
+                </Text>)}
+                <Text style={{ color: isDark ? '#ffdf9e' : '#78410d', fontSize: 12 }}>Sync retries automatically. Balances update after confirmation.</Text>
+              </View>
+            )}
             {/* Pending Offline Queue Banner & Cards */}
             {offlineQueue.length > 0 && (
               <View className="mb-4">

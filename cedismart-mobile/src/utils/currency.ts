@@ -6,6 +6,12 @@
  * consistency and proper decimal handling.
  */
 
+const cedi = new Intl.NumberFormat('en-GH', {
+    style: 'currency',
+    currency: 'GHS',
+    currencyDisplay: 'code',
+  });
+
 /**
  * Formats a number or string as Ghana Cedis (₵).
  * Example: 2300 -> "₵2,300.00"
@@ -17,11 +23,7 @@ export const formatGHS = (amount: number | string): string => {
     return '₵0.00';
   }
 
-  return new Intl.NumberFormat('en-GH', {
-    style: 'currency',
-    currency: 'GHS',
-    currencyDisplay: 'code',
-  })
+  return cedi
     .format(value)
     .replace('GHS', '₵')
     .replace(/\s+/g, '\u00A0');

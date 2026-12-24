@@ -1,3 +1,6 @@
+import { getChats, syncChats } from '../../services/accountSync';
+import { transcript, reconcile } from '../../services/conversations';
+import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import {
   View,
@@ -547,7 +550,9 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     };
   }, [stopSpeech]);
 
-  const [hidden, setHidden] = useState(false);
+  const privacy = usePrivacy();
+  const [localHidden, setLocalHidden] = useState(false);
+  const hidden = user ? privacy.hidden : localHidden;
   const [quiet, setQuiet] = useState(false);
   const [quote, setQuote] = useState('');
   const [streamText, setStreamText] = useState('');
@@ -556,7 +561,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const display = (text: string) => privateText(text || '', hidden);
   const togglePrivacy = () => {
     stopSpeech();
-    setHidden(value => !value);
+    if (user) privacy.toggle();
+    else setLocalHidden(value => !value);
   };
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
@@ -599,7 +605,15 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const textInputRef = useRef<TextInputInstance>(null);
   const scrollViewRef = useRef<ScrollViewInstance>(null);
 
-  const sessionsStorageKey = `cedismart_chat_sessions_${phone.replace(/[^\d+]/g, '') || 'anonymous'}_${supportType}`;
+  const owner = supportType === 'general' ? user?.id : undefined;
+  const loadedKey = useRef('');
+  const previousPhoneKey = `cedismart_chat_sessions_${phone.replace(/[^\d+]/g, '') || 'anonymous'}_${supportType}`;
+  const sessionsStorageKey = owner ? 'cedismart_chat_sessions_v2_' + owner : previousPhoneKey;
+  const cloud = useQuery({
+    queryKey: ['cloud-chats', owner],
+    enabled: !!owner && visible, staleTime: 0, gcTime: 0, retry: 1,
+    queryFn: ({signal}) => getChats(owner!,signal),
+  });
   const legacyStorageKey = `cedismart_chat_history_${phone.replace(/[^\d+]/g, '') || 'anonymous'}_${supportType}`;
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -763,10 +777,16 @@ const SupportConversation: React.FC<SupportModalProps> = ({
 
   // Load chat sessions when modal becomes visible or profile changes
   useEffect(() => {
+    let cancelled = false;
     const loadSessions = async () => {
+      loadedKey.current = '';
+      cloudApplied.current = null;
+      choseThread.current = false;
       try {
         let savedSessions: ChatSession[] = [];
-        const storedSessions = await AsyncStorage.getItem(sessionsStorageKey);
+        const samePhone = phone !== 'Anonymous' && !!user?.phone && phone === user.phone;
+        const storedSessions = await AsyncStorage.getItem(sessionsStorageKey)
+          ?? (owner && samePhone ? await AsyncStorage.getItem(previousPhoneKey) : null);
         if (storedSessions) {
           try {
             const parsed = JSON.parse(storedSessions) as ChatSession[];
@@ -778,7 +798,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
         }
 
         // Migrate from legacy single-session storage if present
-        if (!storedSessions) {
+        if (!storedSessions && (!owner || samePhone)) {
           try {
             const legacyStored = await AsyncStorage.getItem(legacyStorageKey);
             if (legacyStored) {
@@ -802,10 +822,15 @@ const SupportConversation: React.FC<SupportModalProps> = ({
           } catch {}
         }
 
-        if (!mounted.current) return;
+        if (cancelled || !mounted.current) return;
+        loadedKey.current = sessionsStorageKey;
         savedSessions = restoreSessions(savedSessions).map(session => ({
           ...session, messages: session.messages.map(prepareMessage),
         }));
+        // Reading an old conversation or switching threads is not a new turn.
+        for (const item of savedSessions) {
+          uploaded.current.set(item.id, JSON.stringify(transcript(item.messages)));
+        }
         const saved = savedSessions.flatMap(session => session.messages.flatMap(m => m.savedCards || []));
         setCardActionStates(Object.fromEntries(saved.map(key => [key, 'saved' as const])));
         const freshSession: ChatSession = {
@@ -823,6 +848,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
         setMessages(current.messages);
         setIsHistoryLoaded(true);
       } catch (err) {
+        if (cancelled || !mounted.current) return;
+        loadedKey.current = sessionsStorageKey;
         console.warn('[AI Support] Error loading sessions:', err);
         const fallbackSession: ChatSession = {
           id: `sess_${Date.now()}`,
@@ -842,14 +869,74 @@ const SupportConversation: React.FC<SupportModalProps> = ({
       setIsHistoryLoaded(false);
       loadSessions();
     }
-  }, [visible, phone, supportType, startNewChatOnOpen]);
+    return () => { cancelled = true; };
+  }, [visible, phone, supportType, startNewChatOnOpen, sessionsStorageKey]);
+
+  const cloudApplied = useRef<unknown>(null);
+  const choseThread = useRef(false);
+  const uploaded = useRef(new Map<string,string>());
+  const [syncFailed, setSyncFailed] = useState(false);
+  const pushEdit = (id: string, edit: Parameters<typeof syncChats>[2]) => {
+    if (!owner || loadedKey.current !== sessionsStorageKey) return;
+    void syncChats(owner,id,edit).then(() => {
+      if (mounted.current) setSyncFailed(false);
+    }).catch(() => { if (mounted.current) setSyncFailed(true); });
+  };
+
+  // Local history renders first. Import later updates only between turns.
+  useEffect(() => {
+    if (!visible || !owner || !isHistoryLoaded || loadedKey.current !== sessionsStorageKey ||
+        !Array.isArray(cloud.data) || cloud.data === cloudApplied.current || request.current ||
+        messages.some(m => m.status === 'sending')) return;
+    const initial = !cloudApplied.current;
+    cloudApplied.current = cloud.data;
+    const combined = reconcile(sessions.map(s => s.id === activeSessionId ? { ...s, messages } : s), cloud.data);
+    for (const thread of cloud.data) {
+      uploaded.current.set(thread.id, JSON.stringify(transcript(thread.messages)));
+    }
+    if (initial) {
+      const known = new Set(cloud.data.map(thread => thread.id));
+      // Migrate only completed, signed-in history, oldest first. A server
+      // tombstone is also a known chat, even after an offline device returns.
+      for (const item of combined.slice().reverse()) {
+        if (known.has(item.id)) continue;
+        const lines = transcript(item.messages);
+        if (lines.at(-1)?.role !== 'model' || !lines.some(m => m.role === 'user')) continue;
+        uploaded.current.set(item.id, JSON.stringify(lines));
+        pushEdit(item.id, { messages: lines, pinned: !!item.pinned });
+      }
+    }
+    setSyncFailed(false);
+    const active = combined.find(s => s.id === activeSessionId);
+    const resume = active && (!initial || choseThread.current || active.messages.some(m => m.role === 'user') || startNewChatOnOpen || !!input)
+      ? active : combined.find(s => s.messages.some(m => m.role === 'user')) || active;
+    if (!resume) {
+      const fresh = { id: 'sess_' + uuid.v4(), title: 'New Conversation', messages:[defaultGreeting], createdAt:Date.now(),updatedAt:Date.now() };
+      setSessions([fresh]); setActiveSessionId(fresh.id); setMessages(fresh.messages);
+      return;
+    }
+    setSessions(combined);
+    setActiveSessionId(resume.id);
+    setMessages(resume.messages);
+  }, [cloud.data, visible, isHistoryLoaded, owner, messages]);
+
+  useEffect(() => {
+    if (!isHistoryLoaded || !owner || !activeSessionId || loadedKey.current !== sessionsStorageKey ||
+        cloud.data?.some(t => t.id === activeSessionId && t.deleted)) return;
+    const lines = transcript(messages);
+    if (!lines.some(m => m.role === 'user') || lines.at(-1)?.role !== 'model') return;
+    const fingerprint = JSON.stringify(lines);
+    if (fingerprint === uploaded.current.get(activeSessionId)) return;
+    uploaded.current.set(activeSessionId, fingerprint);
+    pushEdit(activeSessionId,{ messages: lines });
+  }, [messages, activeSessionId, isHistoryLoaded, owner]);
 
   // Save active session & messages
   useEffect(() => {
     if (!isHistoryLoaded || !activeSessionId || messages.length === 0) return;
     setSessions((prevSessions) => {
       const updated = prevSessions.map((s) => {
-        if (s.id !== activeSessionId) return s;
+        if (s.id !== activeSessionId || s.messages === messages) return s;
         const firstUserMsg = messages.find((m) => m.role === 'user');
         const title =
           s.title === 'New Conversation' && firstUserMsg
@@ -868,7 +955,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   }, [messages, isHistoryLoaded, activeSessionId]);
 
   useEffect(() => {
-    if (!isHistoryLoaded) return;
+    if (!isHistoryLoaded || loadedKey.current !== sessionsStorageKey) return;
     const persistable = sessions
         .filter((s) => (s.messages || []).some((m) => m.role === 'user'))
         .map((s) => ({
@@ -942,6 +1029,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   };
 
   const handleSelectSession = (session: ChatSession) => {
+    choseThread.current = true;
     isNearBottom.current = true;
     setShowScrollToBottom(false);
     stopSpeech();
@@ -959,6 +1047,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     if (!isHistoryLoaded || request.current) return;
     stopSpeech();
     setInput('');
+    choseThread.current = true;
     const newSession: ChatSession = {
       id: `sess_${Date.now()}`,
       title: 'New Conversation',
@@ -979,13 +1068,14 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const handleDeleteSession = (sessionId: string) => {
     Alert.alert(
       'Delete Conversation',
-      'Are you sure you want to delete this conversation? This action cannot be undone.',
+      'Delete this conversation on all synced devices? This cannot be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Delete',
           style: 'destructive',
           onPress: () => {
+            pushEdit(sessionId,{ deleted:true });
             setSessions((prev) => {
               const filtered = prev.filter((s) => s.id !== sessionId);
               const remaining =
@@ -2838,7 +2928,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                 )}
               </View>
 
-              <Text style={[chatStyles.historyLabel, { color: colors.muted }]}>Your chats</Text>
+              <Text style={[chatStyles.historyLabel, { color: colors.muted }]}>{owner ? (cloud.isError || syncFailed ? 'Saved locally · sync pending' : 'Synced chats · text only') : 'Your chats'}</Text>
               <ScrollView
                 style={chatStyles.screen}
                 contentContainerStyle={{ paddingBottom: 16 }}
@@ -2878,6 +2968,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                         accessibilityLabel={session.pinned ? 'Unpin conversation' : 'Pin conversation'}
                         onPress={() => {
                           Haptics.selectionAsync().catch(() => {});
+                          pushEdit(session.id, { pinned: !session.pinned, messages: transcript(session.messages) });
                           setSessions(items => items.map(item => item.id === session.id ? { ...item, pinned: !item.pinned } : item));
                         }}>
                         {session.pinned ? <PinOff size={18} color={colors.accent} /> : <Pin size={18} color={colors.muted} />}

@@ -6,11 +6,12 @@ import type { User } from '../stores/authStore';
 const receiver = Platform.OS === 'android' ? NativeModules.MomoSyncModule : null;
 type WalletStatus = {
   permission: 'unknown' | 'allowed' | 'off';
-  connection: 'idle' | 'connecting' | 'ready' | 'error';
+  connection: 'idle' | 'offline' | 'connecting' | 'ready' | 'error';
   error: string;
   message: string;
+  pendingAlerts: { id:string; provider:string; received?:number }[];
 };
-const initial: WalletStatus = { permission: 'unknown', connection: 'idle', error: '', message: '' };
+const initial: WalletStatus = { permission: 'unknown', connection: 'idle', error: '', message: '', pendingAlerts: [] };
 export const useWalletStatus = create<WalletStatus>(() => initial);
 export function showWalletStatus(message: string) {
   useWalletStatus.setState({ message });

@@ -1,0 +1,118 @@
+import React, { useEffect, useState } from 'react';
+import { Modal, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Bell, X, ChevronLeft, ChevronRight } from 'lucide-react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Updates from 'expo-updates';
+import { usePrivacy } from '../../stores/privacyStore';
+import { useWalletStatus } from '../../services/walletSync';
+import { useOfflineStore } from '../../stores/offlineStore';
+import { useAuthStore } from '../../stores/authStore';
+import { useThemeStore } from '../../stores/themeStore';
+import { appVersion, checkForUpdates } from '../../services/appUpdates';
+
+const changes = [
+  ['Continue a conversation', 'Open AI history on your phone or the web to pick up a signed-in chat. Only text syncs. Deleting a synced chat removes it on your other devices.'],
+  ['Wallet sync while offline', 'Android build 4 saves incoming wallet confirmations securely and retries after connectivity returns. Check Home for pending alerts.'],
+  ['Keep your amounts private', 'Use the eye on Home or Privacy mode in Settings to hide amounts throughout this device.'],
+  ['Fresh balances', 'Changes to your transactions, wallets and budgets refresh on your other active devices.'],
+  ['Your notifications', 'The bell brings together new activity, budget warnings, reminders and updates.'],
+];
+
+type Props = {
+  transactions?: { id:string; transaction_type:string; amount:string; transaction_date:string; category?:{name:string} }[];
+  budgets?: {id:string; percentage_used:number; category?:{name:string}}[];
+  releaseOnly?: boolean;
+};
+
+export function ActivityCenter({ transactions = [], budgets = [], releaseOnly }: Props) {
+  const owner = useAuthStore(s => s.user?.id);
+  const dark = useThemeStore(s => s.theme === 'dark');
+  const { formatGHS } = usePrivacy();
+  const offline = useOfflineStore(s => s.queue.length);
+  const { pendingAlerts, message } = useWalletStatus();
+  const { isUpdatePending } = Updates.useUpdates();
+  const [page, setPage] = useState<'alerts'|'changes'|null>(null);
+  const [seen, setSeen] = useState<string[]>([]);
+  const [threshold, setThreshold] = useState(0.8);
+  const [enabled, setEnabled] = useState(true);
+  const storage = 'activity-seen-' + owner;
+  const release = 'release-' + (Updates.updateId || appVersion);
+  const ink = dark ? '#edfff7' : '#10372c';
+  const subtle = dark ? '#b4ccc2' : '#4c695e';
+  const accent = dark ? '#90efc5' : '#00654d';
+  const surface = dark ? '#10382d' : '#fff';
+  useEffect(() => {
+    if (!owner) return;
+    let current = true;
+    void AsyncStorage.multiGet([storage,'budget_alert_threshold_'+owner,'budget_alerts_enabled_'+owner])
+      .then(([[,ids],[,limit],[,on]]) => {
+        if (!current) return;
+        setSeen(JSON.parse(ids || '[]'));
+        setThreshold(Number(limit) || 0.8);
+        setEnabled(on !== 'false');
+      }).catch(() => {});
+    return () => { current = false; };
+  }, [owner, page, storage]);
+
+  const today = new Date().toISOString().slice(0,10);
+  const entries: { id:string; title:string; body:string; open?:()=>void }[] = [
+    { id: release, title: 'What’s new', body: 'See the latest improvements to CediSmart.', open: () => setPage('changes') },
+  ];
+  if (isUpdatePending) entries.unshift({ id:'update-'+release, title:'Update ready',body:'Restart to apply the download.',open:()=>void checkForUpdates(true) });
+  if (pendingAlerts.length || offline) entries.push({id:'pending-'+pendingAlerts.length+'-'+offline,title:'Waiting to sync',body:`${pendingAlerts.length} wallet alerts · ${offline} manual entries`});
+  if (message) entries.push({id:'wallet-'+message,title:'Wallet sync',body:message});
+  for (const b of budgets) {
+    const pct = Math.round(Number(b.percentage_used));
+    if (enabled && pct >= threshold * 100) entries.push({ id: 'budget-'+b.id+'-'+pct, title:b.category?.name || 'Budget warning', body:pct+'% of this month’s limit used.' });
+  }
+  if (!transactions.some(t=>t.transaction_date===today)) entries.push({ id:today, title:'Daily reminder',body:'Review today’s spending and record any cash payments.' });
+  for (const t of transactions) entries.push({id:t.id,title:t.category?.name || 'Transaction',body:`${t.transaction_date} · ${t.transaction_type} · ${formatGHS(t.amount)}`});
+  const unread = entries.filter(e=>!seen.includes(e.id)).length;
+  const mark = (ids:string[]) => {
+    const next = Array.from(new Set([...ids, ...seen])).slice(0,150);
+    setSeen(next);
+    void AsyncStorage.setItem(storage, JSON.stringify(next)).catch(()=>{});
+  };
+  return <>
+    <TouchableOpacity style={{minHeight:44,minWidth:44,justifyContent:'center',alignItems:'center'}} accessibilityRole="button"
+      accessibilityLabel={releaseOnly ? 'What’s new' : `Notifications, ${unread} unread`}
+      onPress={()=>{if(releaseOnly) mark([release]); setPage(releaseOnly ? 'changes' : 'alerts');}}>
+      {releaseOnly ? <Text style={{color:accent,fontWeight:'700'}}>What’s new</Text> : <>
+        <Bell size={21} color={ink} />
+        {!!unread && <View style={{position:'absolute',right:9,top:8,width:10,height:10,borderRadius:5,backgroundColor:'#0cb880'}}/>}
+      </>}
+    </TouchableOpacity>
+    <Modal animationType="slide" visible={!!page} onRequestClose={()=>setPage(null)}>
+      <SafeAreaView style={{flex:1,backgroundColor:dark?'#062019':'#f3f8f5'}}>
+        <View style={{paddingHorizontal:16,flexDirection:'row',alignItems:'center',gap:8}}>
+          {page==='changes' && !releaseOnly && <TouchableOpacity accessibilityLabel="Back to notifications" onPress={()=>setPage('alerts')} style={{padding:10}}><ChevronLeft color={ink}/></TouchableOpacity>}
+          <Text style={{fontSize:24,fontWeight:'700',color:ink,flex:1}}>{page==='alerts'?'Notifications':'What’s new'}</Text>
+          <TouchableOpacity accessibilityLabel="Close" onPress={()=>setPage(null)} style={{padding:12}}><X color={ink}/></TouchableOpacity>
+        </View>
+        <ScrollView contentContainerStyle={{padding:18,gap:12}}>
+          {page==='changes' ? <>
+            <Text style={{fontWeight:'700',color:accent}}>CediSmart {appVersion}</Text>
+            {changes.map(([title,body])=><View key={title} style={{backgroundColor:surface,borderRadius:20,padding:18,gap:6}}>
+              <Text style={{color:ink,fontWeight:'700',fontSize:17}}>{title}</Text>
+              <Text style={{color:subtle,lineHeight:21}}>{body}</Text>
+            </View>)}
+          </> : <>
+            <TouchableOpacity onPress={()=>mark(entries.map(e=>e.id))} style={{paddingVertical:8}}>
+              <Text style={{color:accent,fontWeight:'700'}}>{unread?'Mark all as read':'All caught up'}</Text>
+            </TouchableOpacity>
+            {entries.map(e=><TouchableOpacity key={e.id} onPress={()=>{ mark([e.id]); e.open?.(); }}
+              style={{backgroundColor:surface,borderRadius:18,padding:16,flexDirection:'row',alignItems:'center',gap:12}}>
+              <View style={{height:8,width:8,borderRadius:4,backgroundColor:seen.includes(e.id)?'#91a89c':accent}}/>
+              <View style={{flex:1,gap:4}}>
+                <Text style={{color:ink,fontWeight:'700',fontSize:16}}>{e.title}</Text>
+                <Text style={{color:subtle,lineHeight:20}}>{e.body}</Text>
+              </View>
+              {e.open && <ChevronRight size={18} color={accent}/>}
+            </TouchableOpacity>)}
+          </>}
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+  </>;
+}
