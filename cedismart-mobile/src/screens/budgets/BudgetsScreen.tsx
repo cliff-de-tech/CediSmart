@@ -12,7 +12,9 @@ import { BottomSheetBackdrop, BottomSheetScrollView } from '@gorhom/bottom-sheet
 import BottomSheet from '../../components/shared/AppBottomSheet';
 import { PieChart, Plus, ChevronDown, Tag, Trash2, Headphones } from 'lucide-react-native';
 import { useThemeStore } from '../../stores/themeStore';
-import apiClient from '../../api/client';
+import apiClient, { profileGet, profileDelete, profilePost } from '../../api/client';
+import { FinancialDataNotice } from '../../components/shared/FinancialDataNotice';
+import { financialDataState, hasFinancialSnapshot } from '../../utils/financialData';
 import CategoryPicker from '../../components/shared/CategoryPicker';
 import { CoinBackground } from '../../components/shared/CoinBackground';
 import { SupportModal } from '../../components/shared/SupportModal';
@@ -74,15 +76,16 @@ const BudgetsScreen = () => {
   }, [user?.id]);
 
   // 1. Fetch current month's budgets
-  const { data: budgets, isLoading, refetch } = useQuery<Budget[]>({
+  const { data: budgets, isLoading, isError, isFetching, dataUpdatedAt, refetch } = useQuery<Budget[]>({
     queryKey: ['budgets', user?.id],
     queryFn: async () => {
-      const response = await apiClient.get('/budgets/');
+      const response = await profileGet(user?.id, '/budgets/');
       return response.data;
     },
     enabled: !!user?.id
   });
 
+  const budgetsState = financialDataState(budgets, isLoading, isError, dataUpdatedAt);
   const [refreshing, setRefreshing] = useState(false);
 
   const onRefresh = useCallback(async () => {
@@ -105,7 +108,7 @@ const BudgetsScreen = () => {
   }, [budgets]);
 
   const upsertMutation = useMutation({
-    mutationFn: (newBudget: any) => apiClient.post('/budgets/', newBudget),
+    mutationFn: (newBudget: any) => profilePost(user?.id, '/budgets/', newBudget),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['budgets'] });
       Alert.alert('Success', 'Budget set successfully!');
@@ -121,7 +124,7 @@ const BudgetsScreen = () => {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (budgetId: string) => apiClient.delete(`/budgets/${budgetId}`),
+    mutationFn: (budgetId: string) => profileDelete(user?.id, `/budgets/${budgetId}`),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['budgets'] });
     }
@@ -195,8 +198,9 @@ const BudgetsScreen = () => {
           </TouchableOpacity>
         </View>
 
+        <FinancialDataNotice state={budgetsState} label="monthly budgets" dark={isDark} retrying={isFetching} onRetry={() => void refetch()} />
         {/* Summary Card */}
-        <GlassSurface tint="emerald" elevated radius={28} style={{ marginBottom: 32 }}>
+        {hasFinancialSnapshot(budgetsState) && <GlassSurface tint="emerald" elevated radius={28} style={{ marginBottom: 32 }}>
           <View className="relative overflow-hidden p-6">
             <View className="absolute top-0 right-0 opacity-10 translate-x-4 -translate-y-4">
               <PieChart size={150} color={isDark ? '#4ade80' : '#0d631b'} strokeWidth={1} />
@@ -226,11 +230,9 @@ const BudgetsScreen = () => {
               </View>
             </View>
           </View>
-        </GlassSurface>
+        </GlassSurface>}
 
-        {isLoading ? (
-          <ActivityIndicator size="large" color="#0A6E4A" className="mt-8" />
-        ) : (
+        {!hasFinancialSnapshot(budgetsState) ? null : (
           <FlatList
             refreshControl={
               <RefreshControl 

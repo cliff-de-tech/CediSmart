@@ -1,3 +1,4 @@
+import { loadMonthlyStatement, fetchTransactionPages } from '../../services/monthlyStatement';
 import { ActivityCenter } from '../../components/shared/ActivityCenter';
 import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -13,7 +14,7 @@ import * as Haptics from 'expo-haptics';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as WebBrowser from 'expo-web-browser';
 import { useAuthStore } from '../../stores/authStore';
-import { useOfflineStore } from '../../stores/offlineStore';
+import { queueFor, useOfflineStore } from '../../stores/offlineStore';
 import { useThemeStore } from '../../stores/themeStore';
 import { User, Shield, Database, LogOut, Trash2, ChevronRight, Smartphone, Landmark, Award, Sun, SunMoon, Moon, Bell, ShieldCheck, Users, Plus, Wifi, WifiOff, RefreshCw, FileSpreadsheet, FileText, Info, X, Check, Bug, HelpCircle, MessageSquare, Headphones, Search, Mic, Sparkles, BookOpen, ExternalLink, PieChart } from 'lucide-react-native';
 import Animated, {
@@ -31,9 +32,12 @@ import { useProfilePhoto } from '../../hooks/useProfilePhoto';
 import NetInfo from '@react-native-community/netinfo';
 import { UpdateProgress, useUpdateProgress } from '../../components/shared/UpdateProgress';
 import { appVersion, checkForUpdates, updateMode } from '../../services/appUpdates';
-import { useOfflineSync } from '../../hooks/useOfflineSync';
+import { recoverOwnerLegacyQueue, useOfflineSync } from '../../hooks/useOfflineSync';
 import PINPad from '../../components/shared/PINPad';
-import apiClient, { setActiveTokens, clearActiveSession } from '../../api/client';
+import apiClient, { setActiveTokens, clearActiveSession, profileDelete, profileGet } from '../../api/client';
+import { AccountDeletionConfirmation } from '../../components/shared/AccountDeletionConfirmation';
+import { AccountDeletionTarget, createAccountDeletionController } from '../../services/accountDeletion';
+import { purgeProfileReadCache } from '../../services/profileReadCache';
 import { requestNotificationPermissions, triggerLocalNotification } from '../../utils/notifications';
 import { SupportModal } from '../../components/shared/SupportModal';
 import { CoinBackground } from '../../components/shared/CoinBackground';
@@ -176,7 +180,25 @@ const SettingItem = ({ icon: Icon, title, value, onPress, color, children, hideC
 const SettingsScreen = ({ navigation, route }: any) => {
   const { clearance: tabBarClearance } = useGlassTabBarMetrics();
   const { user, logout, updateUser, savedAccounts, loadSavedAccounts, removeSavedAccount, login } = useAuthStore();
-  const { queue, clearQueue } = useOfflineStore();
+  const queue = useOfflineStore(state => queueFor(state, user?.id));
+  const clearQueue = useOfflineStore(state => state.clearQueue);
+  const legacyPending = useOfflineStore(state => state.legacy.length > 0);
+  const offlineReady = useOfflineStore(state => state.ready);
+  const offlineStorageFailed = useOfflineStore(state => state.storageError);
+  const [recoveringOffline, setRecoveringOffline] = useState(false);
+  const recoverOlderEntries = async () => {
+    const ownerId = user?.id;
+    if (!ownerId || recoveringOffline) return;
+    setRecoveringOffline(true);
+    try {
+      const count = await recoverOwnerLegacyQueue(ownerId);
+      if (useAuthStore.getState().user?.id !== ownerId) return;
+      Alert.alert('Check complete', count ? `${count} verified entries were restored to this profile's queue.` : 'No older entries match the verified accounts on this profile. Unmatched entries stay protected on this device.');
+      if (count) void syncTransactions().catch(() => {});
+    } catch {
+      if (useAuthStore.getState().user?.id === ownerId) Alert.alert('Recovery unavailable', 'Connect to the internet and try again. Your older entries are retained.');
+    } finally { setRecoveringOffline(false); }
+  };
   
   const [isBiometricSupported, setIsBiometricSupported] = useState(false);
   const [isBiometricEnabled, setIsBiometricEnabled] = useState(false);
@@ -323,6 +345,10 @@ const SettingsScreen = ({ navigation, route }: any) => {
   const [isSupportModalVisible, setIsSupportModalVisible] = useState(false);
   const [isUpgrading, setIsUpgrading] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [deletionTarget, setDeletionTarget] = useState<AccountDeletionTarget | null>(null);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [deletionError, setDeletionError] = useState('');
+  const deletionController = useRef(createAccountDeletionController()).current;
 
   const { progress, pending: isUpdatePending, active, checking, apkReady } = useUpdateProgress();
   const updateBusy = isCheckingUpdate || active || checking;
@@ -380,7 +406,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
   const { data: categories } = useQuery<any[]>({
     queryKey: ['categories', user?.id],
     queryFn: async () => {
-      const response = await apiClient.get('/categories/');
+      const response = await profileGet(user?.id, '/categories/');
       return response.data;
     },
     enabled: !!user?.id
@@ -398,7 +424,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
   const { data: accounts } = useQuery<any[]>({
     queryKey: ['accounts', user?.id],
     queryFn: async () => {
-      const response = await apiClient.get('/accounts/');
+      const response = await profileGet(user?.id, '/accounts/');
       return response.data;
     },
     enabled: !!user?.id
@@ -1103,43 +1129,65 @@ const SettingsScreen = ({ navigation, route }: any) => {
   };
 
   const handleDeleteAccount = () => {
-    // Note: Alert.prompt is iOS only, which fits the user's iPhone XR
-    Alert.prompt(
-      'Delete Account',
-      'This action is permanent and will delete all your financial data. Type "DELETE" to confirm.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { 
-          text: 'Delete', 
-          style: 'destructive', 
-          onPress: async (text?: string) => {
-            if (text === 'DELETE') {
-              try {
-                const phoneToRemove = user?.phone;
-                await apiClient.delete('/users/me');
-                if (phoneToRemove) {
-                  await removeSavedAccount(phoneToRemove);
-                } else {
-                  await SecureStore.deleteItemAsync('access_token');
-                  await SecureStore.deleteItemAsync('refresh_token');
-                  logout();
-                }
-                try {
-                  // Clear last logged in user reference
-                  await AsyncStorage.removeItem('last_logged_in_phone');
-                } catch (err) {}
-                clearQueue(); // Remove any pending offline transactions
-                Alert.alert('Success', 'Your account has been deleted.');
-              } catch (error) {
-                Alert.alert('Error', 'Failed to delete account. Please try again.');
-              }
-            } else {
-              Alert.alert('Error', 'Incorrect confirmation text.');
-            }
-          } 
-        },
-      ]
-    );
+    const active = useAuthStore.getState().user;
+    if (!active?.id || !active.phone) {
+      Alert.alert('Sign in required', 'Sign in to the account you want to delete.');
+      return;
+    }
+    if (deletionController.isBusy()) return;
+    setDeletionError('');
+    setDeletionTarget({ id: active.id, phone: active.phone, full_name: active.full_name });
+  };
+
+  const handleCancelAccountDeletion = () => {
+    if (deletionController.isBusy()) return;
+    setDeletionError('');
+    setDeletionTarget(null);
+  };
+
+  const handleConfirmAccountDeletion = async (text: string) => {
+    if (!deletionTarget || deletionController.isBusy()) return;
+    const target = deletionTarget;
+    setIsDeletingAccount(true);
+    setDeletionError('');
+    Keyboard.dismiss();
+    const result = await deletionController.confirm(text, target, {
+      getActiveProfile: () => useAuthStore.getState().user,
+      deleteRemoteProfile: (ownerId) => profileDelete(ownerId, '/users/me'),
+      clearOwnerQueue: (ownerId) => useOfflineStore.getState().clearQueue(ownerId),
+      purgeOwnerReadCache: purgeProfileReadCache,
+      removeSavedProfile: async (phone) => {
+        await useAuthStore.getState().removeSavedAccount(phone);
+        // removeSavedAccount handles normal credential cleanup and logout.
+        // Failing local cleanup must not leave an already-deleted session active.
+        if (useAuthStore.getState().user?.id === target.id) {
+          try { await clearActiveSession(phone); } finally {
+            if (useAuthStore.getState().user?.id === target.id) useAuthStore.getState().logout();
+          }
+          throw new Error('Saved profile cleanup did not complete');
+        }
+      },
+      clearLastLoginIfMatches: async (phone) => {
+        if (await AsyncStorage.getItem('last_logged_in_phone') === phone) {
+          await AsyncStorage.removeItem('last_logged_in_phone');
+        }
+      },
+    });
+    setIsDeletingAccount(false);
+
+    if (result === 'deleted' || result === 'deleted-with-cleanup-warning') {
+      setDeletionTarget(null);
+      Alert.alert('Account deleted', result === 'deleted'
+        ? 'Your account has been deleted.'
+        : 'Your account was deleted on the server, but some local cleanup could not be confirmed.');
+    } else if (result === 'profile-changed') {
+      setDeletionTarget(null);
+      Alert.alert('Profile changed', 'No deletion was requested. Open the confirmation again from the account you want to delete.');
+    } else if (result === 'invalid-confirmation') {
+      setDeletionError('Type DELETE exactly to confirm.');
+    } else if (result === 'failed') {
+      setDeletionError("We couldn't confirm account deletion. Check your connection or sign in again before retrying.");
+    }
   };
 
   const handleReportBug = async () => {
@@ -1374,7 +1422,12 @@ const SettingsScreen = ({ navigation, route }: any) => {
   };
 
   const handleManualSync = async () => {
-    if (queue.length === 0) {
+    const ownerId = user?.id;
+    if (!ownerId) return;
+    if (!offlineReady || offlineStorageFailed) {
+      try { await useOfflineStore.getState().load(); } catch { Alert.alert('Storage unavailable', 'Your saved entries have not been erased. Try again later.'); return; }
+    }
+    if (queueFor(useOfflineStore.getState(), ownerId).length === 0) {
       Alert.alert('Offline Queue', 'Your offline queue is empty.');
       return;
     }
@@ -1386,18 +1439,19 @@ const SettingsScreen = ({ navigation, route }: any) => {
     }
 
     setIsSyncing(true);
-    const initialCount = queue.length;
+    const initialCount = queueFor(useOfflineStore.getState(), ownerId).length;
     
     try {
       await syncTransactions();
       
-      const newOfflineStore = useOfflineStore.getState();
-      if (newOfflineStore.queue.length === 0) {
+      if (useAuthStore.getState().user?.id !== ownerId) return;
+      const remainingCount = queueFor(useOfflineStore.getState(), ownerId).length;
+      if (remainingCount === 0) {
         Alert.alert('Sync Complete', 'All offline transactions successfully synced!');
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
         offlineQueueSheetRef.current?.close();
-      } else if (newOfflineStore.queue.length < initialCount) {
-        Alert.alert('Partial Sync', `Successfully synced ${initialCount - newOfflineStore.queue.length} items. ${newOfflineStore.queue.length} items remaining.`);
+      } else if (remainingCount < initialCount) {
+        Alert.alert('Partial Sync', `Successfully synced ${initialCount - remainingCount} items. ${remainingCount} items remaining.`);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       } else {
         Alert.alert('Sync Failed', 'Could not sync transactions with the server. Please try again.');
@@ -1433,21 +1487,9 @@ const SettingsScreen = ({ navigation, route }: any) => {
         return;
       }
 
-      // Fetch all transactions recursively
-      let allTx: any[] = [];
-      let page = 1;
-      let hasMore = true;
-      
-      while (hasMore) {
-        const response = await apiClient.get(`/transactions/?page=${page}&per_page=100`);
-        const { data, pagination } = response.data;
-        allTx = [...allTx, ...data];
-        if (allTx.length >= pagination.total || data.length === 0) {
-          hasMore = false;
-        } else {
-          page++;
-        }
-      }
+      if (!user?.id) throw new Error('No active profile');
+      const allTx = await fetchTransactionPages(user.id);
+      if (useAuthStore.getState().user?.id !== user.id) throw new Error('Account changed');
 
       if (allTx.length === 0) {
         Alert.alert('No Transactions', 'You do not have any transactions to export.');
@@ -1471,12 +1513,17 @@ const SettingsScreen = ({ navigation, route }: any) => {
 
       const csvContent = [headers.join(','), ...rows].join('\n');
       
-      const fileUri = `${FileSystem.documentDirectory}CediSmart_Transaction_History.csv`;
+      if (!FileSystem.cacheDirectory) throw new Error('Export cache unavailable');
+      const fileUri = `${FileSystem.cacheDirectory}CediSmart_Transaction_History_${Date.now()}.csv`;
       await FileSystem.writeAsStringAsync(fileUri, csvContent, {
         encoding: FileSystem.EncodingType.UTF8,
       });
 
       if (await Sharing.isAvailableAsync()) {
+        if (useAuthStore.getState().user?.id !== user.id) {
+          await FileSystem.deleteAsync(fileUri, { idempotent: true }).catch(() => {});
+          throw new Error('Profile changed');
+        }
         await Sharing.shareAsync(fileUri, {
           mimeType: 'text/csv',
           dialogTitle: 'Export Transaction History',
@@ -1516,50 +1563,11 @@ const SettingsScreen = ({ navigation, route }: any) => {
         return;
       }
 
+      if (!user?.id) throw new Error('No active profile');
       const now = new Date();
-      const currentYear = now.getFullYear();
-      const currentMonth = now.getMonth() + 1;
-      const monthName = now.toLocaleString('default', { month: 'long', year: 'numeric' });
-
-      const [sumRes, catRes, txRes] = await Promise.all([
-        apiClient.get(`/reports/monthly?year=${currentYear}&month=${currentMonth}`),
-        apiClient.get(
-          `/reports/categories?start_date=${currentYear}-${String(currentMonth).padStart(2, '0')}-01&end_date=${new Date(currentYear, currentMonth, 0).toISOString().split('T')[0]}&transaction_type=expense`
-        ),
-        apiClient.get('/transactions/?per_page=100'),
-      ]);
-
-      const totalIncome = parseFloat(sumRes.data?.total_income || 0);
-      const totalExpense = parseFloat(sumRes.data?.total_expense || 0);
-      const netSavings = parseFloat(sumRes.data?.net_savings || 0);
-      const savingsRate = parseFloat(sumRes.data?.savings_rate || 0);
-
-      const categoryBreakdown = (catRes.data?.categories || []).map((c: any) => ({
-        name: c.name,
-        amount: parseFloat(c.amount || 0),
-        percentage: parseFloat(c.percentage || 0),
-      }));
-
-      const transactions = (txRes.data?.data || []).map((t: any) => ({
-        date: t.transaction_date,
-        description: t.description || t.category?.name || 'Transaction',
-        category: t.category?.name || 'General',
-        account: t.account?.name || 'Wallet',
-        type: t.transaction_type,
-        amount: parseFloat(t.amount || 0),
-      }));
-
-      await generateAndSharePdfStatement({
-        userName: user?.full_name || 'CediSmart Member',
-        userPhone: user?.phone || '',
-        monthName,
-        totalIncome,
-        totalExpense,
-        netSavings,
-        savingsRate,
-        categoryBreakdown,
-        transactions,
-      });
+      const statement = await loadMonthlyStatement(user.id, now.getFullYear(), now.getMonth() + 1);
+      if (useAuthStore.getState().user?.id !== user.id) throw new Error('Account changed');
+      await generateAndSharePdfStatement(statement, () => useAuthStore.getState().user?.id === user.id);
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (err: any) {
@@ -2191,7 +2199,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
               <SettingItem 
                 icon={Database} 
                 title="Offline Queue" 
-                value={`${queue.length} pending items`}
+                value={offlineStorageFailed ? 'Storage unavailable' : !offlineReady ? 'Loading saved items…' : legacyPending ? `${queue.length} pending · older entries retained` : `${queue.length} pending items`}
                 onPress={() => offlineQueueSheetRef.current?.snapToIndex(0)}
               />
               <SettingItem 
@@ -3466,11 +3474,27 @@ const SettingsScreen = ({ navigation, route }: any) => {
                   {isOnline ? 'Online Status' : 'Offline Mode'}
                 </Text>
                 <Text className={`font-body text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                  {isOnline ? 'Connected to CediSmart cloud servers.' : 'Transactions will sync automatically when online.'}
+                  {isOnline ? 'Network available. Entries sync when the server confirms them.' : 'Transactions will sync automatically when online.'}
                 </Text>
               </View>
             </View>
 
+            {(!offlineReady || offlineStorageFailed) && (
+              <View className="p-4 mb-4 rounded-xl border border-amber-500">
+                <Text className={isDark ? 'text-white' : 'text-charcoal'}>{offlineStorageFailed ? 'Could not access saved entries. The existing data is retained.' : 'Loading your saved entries…'}</Text>
+                <TouchableOpacity onPress={() => void useOfflineStore.getState().load().catch(() => Alert.alert('Storage unavailable', 'Try again later.'))}>
+                  <Text className="text-primary font-bold mt-2">Retry local storage</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+            {legacyPending && (
+              <View className="p-4 mb-4 rounded-xl border border-amber-500">
+                <Text className={isDark ? 'text-white' : 'text-charcoal'}>Older pending entries are protected until their tracked account ownership can be verified. Sign in to the original profile and check online to restore matching entries.</Text>
+                <TouchableOpacity disabled={recoveringOffline} onPress={recoverOlderEntries} className="mt-2 p-2">
+                  <Text className="text-primary font-bold">{recoveringOffline ? 'Checking…' : 'Check older entries for this profile'}</Text>
+                </TouchableOpacity>
+              </View>
+            )}
             {/* Queue List */}
             {queue.length > 0 ? (
               <View className="space-y-4 mb-8">
@@ -3500,7 +3524,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
                       
                       <View className="flex-row justify-between items-center">
                         <Text className={`font-body text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                          {acc?.name || 'Account'} • {item.transaction_date}
+                          {acc?.name || item.account_name || 'Account'} • {item.transaction_date}
                         </Text>
                         {item.description ? (
                           <Text className={`font-body text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'} italic max-w-[150px]`} numberOfLines={1}>
@@ -3508,21 +3532,22 @@ const SettingsScreen = ({ navigation, route }: any) => {
                           </Text>
                         ) : null}
                       </View>
+                      <Text className="text-amber-600 text-xs mt-2">{item.syncError || 'Waiting to sync'}</Text>
                     </View>
                   );
                 })}
               </View>
-            ) : (
+            ) : offlineReady && !offlineStorageFailed ? (
               <View className="items-center py-12 mb-8 bg-gray-50/50 rounded-2xl border border-dashed border-gray-200">
                 <Database size={40} color={isDark ? '#4b5563' : '#9ca3af'} />
                 <Text className={`font-headline text-base ${isDark ? 'text-gray-400' : 'text-gray-500'} font-bold mt-4`}>
                   All caught up!
                 </Text>
                 <Text className={`font-body text-xs ${isDark ? 'text-gray-500' : 'text-gray-400'} mt-1 text-center px-6`}>
-                  There are no pending transactions waiting to sync.
+                  There are no pending transactions for this profile.
                 </Text>
               </View>
-            )}
+            ) : null}
 
             {/* Manual Sync Actions */}
             {queue.length > 0 ? (
@@ -3548,16 +3573,21 @@ const SettingsScreen = ({ navigation, route }: any) => {
                   onPress={() => {
                     Alert.alert(
                       'Clear Offline Queue',
-                      'Are you sure you want to delete all offline transactions? This action cannot be undone.',
+                      'Remove this profile’s pending local entries? Already uploaded transactions remain in your history. Other profiles and unverified older entries are retained.',
                       [
                         { text: 'Cancel', style: 'cancel' },
                         { 
                           text: 'Clear All', 
                           style: 'destructive', 
-                          onPress: () => {
-                            clearQueue();
-                            offlineQueueSheetRef.current?.close();
-                            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+                          onPress: async () => {
+                            const ownerId = user?.id;
+                            if (!ownerId || useAuthStore.getState().user?.id !== ownerId) return;
+                            try {
+                              await clearQueue(ownerId);
+                              if (useAuthStore.getState().user?.id !== ownerId) return;
+                              offlineQueueSheetRef.current?.close();
+                              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+                            } catch { Alert.alert('Not removed', 'Could not update offline storage.'); }
                           } 
                         }
                       ]
@@ -4099,6 +4129,17 @@ const SettingsScreen = ({ navigation, route }: any) => {
           })()}
         </BottomSheetScrollView>
       </BottomSheet>
+
+      {deletionTarget && (
+        <AccountDeletionConfirmation
+          target={deletionTarget}
+          isDark={isDark}
+          busy={isDeletingAccount}
+          error={deletionError}
+          onCancel={handleCancelAccountDeletion}
+          onConfirm={handleConfirmAccountDeletion}
+        />
+      )}
 
       {/* Full-screen Profile Photo Viewer */}
       <Modal

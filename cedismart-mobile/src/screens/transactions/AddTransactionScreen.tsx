@@ -11,15 +11,15 @@ import { ChevronRight, Calendar, ArrowLeft, Wallet, Tag, Receipt, CheckCircle, S
 import AccountPicker from '../../components/shared/AccountPicker';
 import CategoryPicker from '../../components/shared/CategoryPicker';
 import { CoinBackground } from '../../components/shared/CoinBackground';
-import { useOfflineStore } from '../../stores/offlineStore';
+import { queueFor, useOfflineStore } from '../../stores/offlineStore';
+import { activeOwner, syncOwnerQueue } from '../../hooks/useOfflineSync';
 import { useThemeStore } from '../../stores/themeStore';
 import NetInfo from '@react-native-community/netinfo';
-import apiClient from '../../api/client';
+import { currentSessionRevision, profileGet, profilePost } from '../../api/client';
 import { proposalWallet } from '../../services/supportUi';
 import uuid from 'react-native-uuid';
 import { useQueryClient, useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '../../stores/authStore';
-import { triggerLocalNotification } from '../../utils/notifications';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
@@ -62,6 +62,8 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
   const [categoryColor, setCategoryColor] = useState('#707a6c');
   const [isSubmitting, setIsSubmitting] = useState(false);
   
+  const submitLock = useRef(false);
+  const submissionId = useRef<string | null>(null);
   const { addTransaction } = useOfflineStore();
   const queryClient = useQueryClient();
 
@@ -103,7 +105,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
   const { data: accounts } = useQuery<any[]>({
     queryKey: ['accounts', user?.id],
     queryFn: async () => {
-      const response = await apiClient.get('/accounts/');
+      const response = await profileGet(user?.id, '/accounts/');
       return response.data;
     },
     enabled: !!user?.id,
@@ -121,7 +123,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
       return;
     }
     let isMounted = true;
-    AsyncStorage.getItem('last_used_account_id').then((lastId) => {
+    AsyncStorage.getItem(`last_used_account_id_${user?.id}`).then((lastId) => {
       if (!isMounted) return;
       const remembered = lastId ? accounts.find((a: any) => a.id === lastId) : null;
       const cashAccount = accounts.find((a: any) => a.account_type === 'cash');
@@ -132,12 +134,12 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
       }
     }).catch(() => {});
     return () => { isMounted = false; };
-  }, [accounts, selectedAccountId, setValue, proposal]);
+  }, [accounts, selectedAccountId, setValue, proposal, user?.id]);
 
   const { data: categories } = useQuery<any[]>({
     queryKey: ['categories', transactionType, user?.id],
     queryFn: async () => {
-      const response = await apiClient.get(`/categories/?type=${transactionType}`);
+      const response = await profileGet(user?.id, `/categories/?type=${transactionType}`);
       return response.data;
     },
     enabled: !!transactionType && !!user?.id,
@@ -161,7 +163,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
     Haptics.selectionAsync().catch(() => {});
     
     try {
-      const response = await apiClient.post('/transactions/parse-sms', { sms: smsText });
+      const response = await profilePost(user?.id, '/transactions/parse-sms', { sms: smsText });
       const parsed = response.data;
       
       if (parsed) {
@@ -253,6 +255,9 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
   };
 
   const onSubmit = async (data: TransactionForm) => {
+    const ownerId = user?.id;
+    const revision = currentSessionRevision();
+    if (submitLock.current || !ownerId || !activeOwner(ownerId, revision)) return;
     const numericAmount = parseFloat(data.amount);
     
     if (isNaN(numericAmount) || numericAmount <= 0) {
@@ -268,6 +273,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
       return;
     }
 
+    submitLock.current = true;
     setIsSubmitting(true);
 
     // Also extract any #hashtags from description
@@ -280,84 +286,48 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
       receipt: receiptImage || undefined
     });
 
+    // One ID per draft. Retain it across uncertain persistence/network retries.
+    submissionId.current ??= proposal?.proposalClientId || uuid.v4().toString();
     const payload = {
       ...data,
       amount: numericAmount,
-      client_id: proposal?.proposalClientId || uuid.v4().toString(),
+      client_id: submissionId.current!,
       notes: notesPayload,
     };
 
     try {
-      const netState = await NetInfo.fetch();
-      
-      if (netState.isConnected && netState.isInternetReachable) {
-        await apiClient.post('/transactions/', payload);
-        await AsyncStorage.setItem('pending_confetti', 'true');
-        queryClient.invalidateQueries({ queryKey: ['transactions'] });
-        queryClient.invalidateQueries({ queryKey: ['budgets'] });
-        queryClient.invalidateQueries({ queryKey: ['accounts'] });
-        queryClient.invalidateQueries({ queryKey: ['reports'] });
-        
-        // Trigger budget alert check if notifications are enabled
-        const user = useAuthStore.getState().user;
-        if (user?.id) {
-          AsyncStorage.getItem(`budget_alerts_enabled_${user.id}`).then(async (alertsEnabled) => {
-            if (alertsEnabled === 'true') {
-              const thresholdStr = await AsyncStorage.getItem(`budget_alert_threshold_${user.id}`);
-              const threshold = thresholdStr ? parseFloat(thresholdStr) : 0.8;
-              try {
-                const budgetsResponse = await apiClient.get('/budgets/');
-                const budgets = budgetsResponse.data;
-                const matchedBudget = budgets.find((b: any) => b.category?.id === payload.category_id);
-                if (matchedBudget) {
-                  const spent = parseFloat(matchedBudget.spent_amount);
-                  const limit = parseFloat(matchedBudget.budgeted_amount);
-                  if (limit > 0) {
-                    const ratio = spent / limit;
-                    const alertAtThreshold = matchedBudget.alert_at_percent ? (matchedBudget.alert_at_percent / 100) : threshold;
-                    if (ratio >= 1.0) {
-                      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-                      await triggerLocalNotification(
-                        'Budget Limit Exceeded! ⚠️',
-                        `You have spent ${formatGHS(spent)} of your ${formatGHS(limit)} budget on ${matchedBudget.category?.name || 'this category'}.`
-                      );
-                    } else if (ratio >= alertAtThreshold) {
-                      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-                      await triggerLocalNotification(
-                        'Budget Limit Warning! 🔔',
-                        `You have used ${Math.round(ratio * 100)}% of your budget on ${matchedBudget.category?.name || 'this category'}.`
-                      );
-                    }
-                  }
-                }
-              } catch (err) {
-                console.warn('Failed to check budget alert:', err);
-              }
-            }
-          });
-        }
-
-        Alert.alert('Success', 'Transaction saved!', [
-          { text: 'OK', onPress: () => navigation.goBack() }
-        ]);
-      } else {
-        addTransaction({
-          ...payload,
-          account_name: accountName,
-          category_name: categoryName,
-          queued_at: new Date().toISOString(),
-        });
-        
-        Alert.alert('Saved Offline', 'Transaction saved on your device and will sync automatically when you are back online.', [
-          { text: 'OK', onPress: () => navigation.goBack() }
-        ]);
+      // Queue first, even online. A timeout after the server commits cannot
+      // create a duplicate, and a crash cannot erase an unconfirmed draft.
+      await addTransaction(ownerId, {
+        ...payload, account_name: accountName, category_name: categoryName,
+        queued_at: new Date().toISOString(),
+      });
+      if (!activeOwner(ownerId, revision)) return;
+      const netState = await NetInfo.fetch().catch(() => null);
+      if (netState?.isConnected && netState.isInternetReachable !== false && activeOwner(ownerId, revision)) {
+        // A failure leaves the item in the queue; do not invite a second entry.
+        await syncOwnerQueue(ownerId, queryClient, payload.client_id).catch(() => {});
       }
-    } catch (error: any) {
-      const message = error.response?.data?.error?.message || 'Failed to save transaction.';
-      Alert.alert('Error', message);
-    } finally {
+      if (!activeOwner(ownerId, revision)) return;
+      const pending = queueFor(useOfflineStore.getState(), ownerId).find(t => t.client_id === payload.client_id);
+      if (!pending) {
+        void AsyncStorage.setItem(`pending_confetti_${ownerId}`, 'true').catch(() => {});
+        Alert.alert('Success', 'Transaction saved!', [{ text: 'OK', onPress: () => navigation.goBack() }]);
+      } else {
+        Alert.alert('Saved on this device',
+          pending.syncError ? 'Sync was not confirmed. Your entry is safely waiting in the Offline Queue; retry it there.' :
+            'Your entry is safely waiting in the Offline Queue until it can sync.',
+          [{ text: 'OK', onPress: () => navigation.goBack() }]);
+      }
+      // Keep submit locked until the success dialog closes the draft.
+    } catch {
+      if (activeOwner(ownerId, revision)) {
+        Alert.alert('Not saved', 'Could not save the transaction securely on this device. Keep this form open and try again.');
+      }
+      submitLock.current = false;
       setIsSubmitting(false);
     }
+
   };
 
   return (
@@ -844,7 +814,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
         onSelect={(id, name) => {
           setValue('account_id', id);
           setAccountName(name);
-          AsyncStorage.setItem('last_used_account_id', id).catch(() => {});
+          AsyncStorage.setItem(`last_used_account_id_${user?.id}`, id).catch(() => {});
         }} 
       />
       

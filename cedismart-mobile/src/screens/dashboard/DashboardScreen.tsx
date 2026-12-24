@@ -1,3 +1,5 @@
+import { FinancialDataNotice } from '../../components/shared/FinancialDataNotice';
+import { financialDataState, hasFinancialSnapshot } from '../../utils/financialData';
 import { ActivityCenter } from '../../components/shared/ActivityCenter';
 import { useWalletStatus } from '../../services/walletSync';
 import { usePrivacy } from '../../stores/privacyStore';
@@ -13,16 +15,17 @@ import { useProfilePhoto } from '../../hooks/useProfilePhoto';
 import { useFocusEffect } from '@react-navigation/native';
 import { useAuthStore } from '../../stores/authStore';
 import { useThemeStore } from '../../stores/themeStore';
-import { useOfflineStore } from '../../stores/offlineStore';
+import { queueFor, useOfflineStore } from '../../stores/offlineStore';
 import { Plus, Tag, Landmark, Smartphone, ShieldCheck, Award, Search, Sparkles, Trash2, Users, SlidersHorizontal, Eye, EyeOff, Clock, RefreshCw, Edit3, X, Headphones, ArrowUpRight, ArrowDownRight, Calendar, Zap, RotateCcw, Check } from 'lucide-react-native';
 import { useOfflineSync } from '../../hooks/useOfflineSync';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { buildHistoryFilters, historyPagePath, nextHistoryPage, flattenHistoryPages, type HistoryPage } from '../../utils/historyFilters';
 import { BottomSheetBackdrop, BottomSheetScrollView, BottomSheetTextInput } from '@gorhom/bottom-sheet';
 import BottomSheet from '../../components/shared/AppBottomSheet';
 import * as SecureStore from 'expo-secure-store';
 import * as LocalAuthentication from 'expo-local-authentication';
 import PINPad from '../../components/shared/PINPad';
-import apiClient, { setActiveTokens, clearActiveSession } from '../../api/client';
+import apiClient, { profileGet, setActiveTokens, clearActiveSession, profileDelete, profilePatch, profilePost } from '../../api/client';
 import { CoinBackground } from '../../components/shared/CoinBackground';
 import { ConfettiEffect } from '../../components/shared/ConfettiEffect';
 import { SupportModal } from '../../components/shared/SupportModal';
@@ -72,7 +75,9 @@ const DashboardScreen = ({ navigation }: any) => {
   const { hidden: hideBalances, toggle: togglePrivacy, formatGHS } = usePrivacy();
   const queryClient = useQueryClient();
   const { pendingCount, syncTransactions } = useOfflineSync();
-  const { queue: offlineQueue, removeTransactions: removeOfflineTransactions } = useOfflineStore();
+  const offlineQueue = useOfflineStore(state => queueFor(state, user?.id));
+  const offlineStorageFailed = useOfflineStore(state => state.storageError);
+  const removeOfflineTransactions = useOfflineStore(state => state.removeTransactions);
   const [showConfetti, setShowConfetti] = useState(false);
   const prevPendingCount = useRef(pendingCount);
   const ussdSheetRef = useRef<BottomSheet>(null);
@@ -139,9 +144,6 @@ const DashboardScreen = ({ navigation }: any) => {
   const [filterMinAmount, setFilterMinAmount] = useState('');
   const [filterMaxAmount, setFilterMaxAmount] = useState('');
   const [filterDateRange, setFilterDateRange] = useState<'all' | 'today' | 'week' | 'month' | 'year'>('all');
-  const [ledgerPage, setLedgerPage] = useState(1);
-  const [extraLedgerItems, setExtraLedgerItems] = useState<Transaction[]>([]);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
 
   const hasActiveFilters = useMemo(() => {
     return (
@@ -163,50 +165,48 @@ const DashboardScreen = ({ navigation }: any) => {
     setFilterMinAmount('');
     setFilterMaxAmount('');
     setFilterDateRange('all');
-    setLedgerPage(1);
-    setExtraLedgerItems([]);
   };
 
   const { data: categories } = useQuery<any[]>({
     queryKey: ['categories', user?.id],
     queryFn: async () => {
-      const response = await apiClient.get('/categories/');
+      const response = await profileGet(user?.id, '/categories/');
       return response.data;
     },
     enabled: !!user?.id
   });
 
-  const { data: accounts, isLoading: isAccountsLoading, refetch: refetchAccounts } = useQuery<any[]>({
+  const { data: accounts, isLoading: isAccountsLoading, isError: accountsError, isFetching: accountsFetching, dataUpdatedAt: accountsUpdatedAt, refetch: refetchAccounts } = useQuery<any[]>({
     queryKey: ['accounts', user?.id],
     queryFn: async () => {
-      const response = await apiClient.get('/accounts/');
+      const response = await profileGet(user?.id, '/accounts/');
       return response.data;
     },
     enabled: !!user?.id
   });
 
-  const { data: summary, refetch: refetchSummary } = useQuery({
+  const { data: summary, isLoading: summaryLoading, isError: summaryError, isFetching: summaryFetching, dataUpdatedAt: summaryUpdatedAt, refetch: refetchSummary } = useQuery({
     queryKey: ['transactions', 'summary', user?.id],
     queryFn: async () => {
-      const response = await apiClient.get('/transactions/summary');
+      const response = await profileGet(user?.id, '/transactions/summary');
       return response.data;
     },
     enabled: !!user?.id
   });
 
-  const { data: transactionsData, isLoading: isTransactionsLoading, refetch: refetchTransactions } = useQuery({
+  const { data: transactionsData, isLoading: isTransactionsLoading, isError: transactionsError, isFetching: transactionsFetching, dataUpdatedAt: transactionsUpdatedAt, refetch: refetchTransactions } = useQuery({
     queryKey: ['transactions', 'recent', user?.id],
     queryFn: async () => {
-      const response = await apiClient.get('/transactions/?per_page=5');
+      const response = await profileGet(user?.id, '/transactions/?per_page=5');
       return response.data;
     },
     enabled: !!user?.id
   });
 
-  const { data: budgets, refetch: refetchBudgets } = useQuery<Budget[]>({
+  const { data: budgets, isLoading: budgetsLoading, isError: budgetsError, isFetching: budgetsFetching, dataUpdatedAt: budgetsUpdatedAt, refetch: refetchBudgets } = useQuery<Budget[]>({
     queryKey: ['budgets', user?.id],
     queryFn: async () => {
-      const response = await apiClient.get('/budgets/');
+      const response = await profileGet(user?.id, '/budgets/');
       return response.data;
     },
     enabled: !!user?.id
@@ -233,111 +233,49 @@ const DashboardScreen = ({ navigation }: any) => {
     };
   }, [budgets]);
 
-  // Reset pagination when server-side filters change
-  useEffect(() => {
-    setLedgerPage(1);
-    setExtraLedgerItems([]);
-  }, [searchQuery, filterType, filterCategory, filterAccount]);
-
-  const buildLedgerQueryParams = useCallback(
-    (pageNum: number) => {
-      const params = new URLSearchParams();
-      params.set('page', String(pageNum));
-      params.set('per_page', '50');
-      if (searchQuery.trim()) params.set('search', searchQuery.trim());
-      if (filterType !== 'all') params.set('transaction_type', filterType);
-      if (filterCategory) params.set('category_id', filterCategory);
-      if (filterAccount) params.set('account_id', filterAccount);
-      return params.toString();
-    },
-    [searchQuery, filterType, filterCategory, filterAccount]
-  );
-
-  const { data: allTransactionsData, isLoading: isAllTransactionsLoading, refetch: refetchAllTransactions } = useQuery({
-    queryKey: ['transactions', 'all', user?.id, searchQuery.trim(), filterType, filterCategory, filterAccount],
-    queryFn: async () => {
-      const response = await apiClient.get(`/transactions/?${buildLedgerQueryParams(1)}`);
+  // Every filter and profile has its own paginated query. React Query cancels obsolete
+  // requests; a slow prior page cannot append to a newer filter's result.
+  const historyFilters = buildHistoryFilters({
+    search: searchQuery, type: filterType, account: filterAccount,
+    category: filterCategory, minAmount: filterMinAmount,
+    maxAmount: filterMaxAmount, dateRange: filterDateRange,
+  });
+  const {
+    data: allTransactionsData,
+    isLoading: isAllTransactionsLoading,
+    isError: isHistoryError,
+    isFetching: isHistoryFetching,
+    isFetchingNextPage: isLoadingMore,
+    isFetchNextPageError: isLoadMoreError,
+    hasNextPage,
+    fetchNextPage,
+    refetch: refetchAllTransactions,
+  } = useInfiniteQuery({
+    queryKey: ['transactions', 'all', user?.id, historyFilters.params, historyFilters.error],
+    initialPageParam: 1,
+    queryFn: async ({ pageParam, signal }): Promise<HistoryPage<Transaction>> => {
+      if (historyFilters.error || !user?.id || useAuthStore.getState().user?.id !== user.id) {
+        throw new Error('Transaction history filters or profile changed.');
+      }
+      const response = await profileGet<HistoryPage<Transaction>>(
+        user.id, historyPagePath(historyFilters.params, pageParam), { signal }
+      );
+      if (signal.aborted || useAuthStore.getState().user?.id !== user.id) {
+        throw new Error('Transaction history request was superseded.');
+      }
       return response.data;
     },
-    enabled: !!user?.id
+    getNextPageParam: nextHistoryPage,
+    enabled: !!user?.id && !historyFilters.error,
   });
-
-  const allTransactions = useMemo(() => {
-    const firstPage = allTransactionsData?.data || [];
-    if (extraLedgerItems.length === 0) return firstPage;
-    const seen = new Set(firstPage.map((t: any) => t.id));
-    return [...firstPage, ...extraLedgerItems.filter((t) => !seen.has(t.id))];
-  }, [allTransactionsData?.data, extraLedgerItems]);
-
-  const totalServerTransactions = allTransactionsData?.pagination?.total || 0;
-
-  const handleLoadMoreTransactions = async () => {
-    if (isLoadingMore || allTransactions.length >= totalServerTransactions) return;
-    setIsLoadingMore(true);
-    try {
-      const nextPage = ledgerPage + 1;
-      const response = await apiClient.get(`/transactions/?${buildLedgerQueryParams(nextPage)}`);
-      const newItems = response.data?.data || [];
-      setExtraLedgerItems((prev) => [...prev, ...newItems]);
-      setLedgerPage(nextPage);
-    } catch (e) {
-      console.warn('Failed to load more transactions:', e);
-    } finally {
-      setIsLoadingMore(false);
-    }
+  const filteredTransactions = useMemo(
+    () => flattenHistoryPages(allTransactionsData?.pages ?? []),
+    [allTransactionsData?.pages]
+  );
+  const totalServerTransactions = allTransactionsData?.pages[0]?.pagination.total ?? 0;
+  const handleLoadMoreTransactions = () => {
+    if (hasNextPage && !isHistoryFetching) void fetchNextPage({ cancelRefetch: false });
   };
-
-  const filteredTransactions = useMemo(() => {
-    return allTransactions.filter((tx: any) => {
-      const matchesSearch = 
-        !searchQuery.trim() || 
-        tx.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        tx.category?.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        tx.amount?.toString().includes(searchQuery) ||
-        tx.account?.name?.toLowerCase().includes(searchQuery.toLowerCase());
-        
-      const matchesType = 
-        filterType === 'all' || 
-        tx.transaction_type === filterType;
-
-      const matchesCategory = 
-        !filterCategory || 
-        tx.category?.id === filterCategory;
-
-      const matchesAccount = 
-        !filterAccount || 
-        tx.account?.id === filterAccount;
-
-      const amountVal = parseFloat(tx.amount) || 0;
-      const matchesMinAmount = !filterMinAmount.trim() || amountVal >= parseFloat(filterMinAmount);
-      const matchesMaxAmount = !filterMaxAmount.trim() || amountVal <= parseFloat(filterMaxAmount);
-
-      let matchesDate = true;
-      if (filterDateRange !== 'all') {
-        const txDate = new Date(tx.transaction_date);
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        
-        if (filterDateRange === 'today') {
-          matchesDate = txDate >= today;
-        } else if (filterDateRange === 'week') {
-          const weekAgo = new Date();
-          weekAgo.setDate(today.getDate() - 7);
-          matchesDate = txDate >= weekAgo;
-        } else if (filterDateRange === 'month') {
-          const monthAgo = new Date();
-          monthAgo.setMonth(today.getMonth() - 1);
-          matchesDate = txDate >= monthAgo;
-        } else if (filterDateRange === 'year') {
-          const yearAgo = new Date();
-          yearAgo.setFullYear(today.getFullYear() - 1);
-          matchesDate = txDate >= yearAgo;
-        }
-      }
-        
-      return matchesSearch && matchesType && matchesCategory && matchesAccount && matchesMinAmount && matchesMaxAmount && matchesDate;
-    });
-  }, [allTransactions, searchQuery, filterType, filterCategory, filterAccount, filterMinAmount, filterMaxAmount, filterDateRange]);
 
   const totalNetWorth = useMemo(() => {
     if (!accounts) return 0;
@@ -391,7 +329,7 @@ const DashboardScreen = ({ navigation }: any) => {
     }
     setIsSavingTx(true);
     try {
-      await apiClient.patch(`/transactions/${selectedTx.id}`, {
+      await profilePatch(user?.id, `/transactions/${selectedTx.id}`, {
         amount: numericAmount,
         description: editDescription.trim() || null,
         transaction_date: editDate,
@@ -424,7 +362,7 @@ const DashboardScreen = ({ navigation }: any) => {
           onPress: async () => {
             setIsSavingTx(true);
             try {
-              await apiClient.delete(`/transactions/${selectedTx.id}`);
+              await profileDelete(user?.id, `/transactions/${selectedTx.id}`);
               queryClient.invalidateQueries({ queryKey: ['transactions'] });
               queryClient.invalidateQueries({ queryKey: ['accounts'] });
               queryClient.invalidateQueries({ queryKey: ['budgets'] });
@@ -473,7 +411,7 @@ const DashboardScreen = ({ navigation }: any) => {
       const lastSniffed = await AsyncStorage.getItem('last_sniffed_momo_sig');
       if (lastSniffed === sig) return;
 
-      const res = await apiClient.post('/transactions/parse-sms', { sms: sig });
+      const res = await profilePost(user?.id, '/transactions/parse-sms', { sms: sig });
       if (res.data && res.data.amount) {
         setSniffedSms({
           rawSms: sig,
@@ -506,7 +444,7 @@ const DashboardScreen = ({ navigation }: any) => {
     try {
       const targetAccount = accounts?.find((a: any) => a.account_type === 'momo') || accounts?.[0];
       const today = new Date().toISOString().split('T')[0];
-      await apiClient.post('/transactions/', {
+      await profilePost(user?.id, '/transactions/', {
         amount: sniffedSms.amount,
         transaction_type: sniffedSms.type,
         description: sniffedSms.description,
@@ -610,11 +548,11 @@ const DashboardScreen = ({ navigation }: any) => {
         });
         
         if (user?.has_premium_access) {
-          AsyncStorage.getItem('pending_confetti').then((val) => {
+          AsyncStorage.getItem(`pending_confetti_${user.id}`).then((val) => {
             if (val === 'true') {
               setShowConfetti(true);
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-              AsyncStorage.removeItem('pending_confetti');
+              AsyncStorage.removeItem(`pending_confetti_${user.id}`);
             }
           });
         }
@@ -838,6 +776,10 @@ const DashboardScreen = ({ navigation }: any) => {
 
   const personalizedGreeting = getPersonalizedGreeting();
 
+  const accountsState = financialDataState(accounts, isAccountsLoading, accountsError, accountsUpdatedAt);
+  const summaryState = financialDataState(summary, summaryLoading, summaryError, summaryUpdatedAt);
+  const budgetsState = financialDataState(budgets, budgetsLoading, budgetsError, budgetsUpdatedAt);
+  const recentState = financialDataState(transactionsData, isTransactionsLoading, transactionsError, transactionsUpdatedAt);
   const income = summary?.current_month?.income ? parseFloat(summary.current_month.income) : 0;
   const expense = summary?.current_month?.expense ? parseFloat(summary.current_month.expense) : 0;
   const transactions = transactionsData?.data || [];
@@ -1124,13 +1066,14 @@ const DashboardScreen = ({ navigation }: any) => {
                   ) : (
                     <>
                       <Text className="text-4xl md:text-5xl font-headline font-extrabold tracking-tighter text-white">
-                        {hideBalances ? "₵ ••••" : formatGHS(totalNetWorth)}
+                        {!hasFinancialSnapshot(accountsState) ? "—" : hideBalances ? "₵ ••••" : formatGHS(totalNetWorth)}
                       </Text>
                       <Text className="text-white/60 text-[11px] mt-1">
                         Based on starting balances & recorded transactions
                       </Text>
                     </>
                   )}
+                  {accountsState !== 'ready' && <FinancialDataNotice state={accountsState} label="account balances" dark retrying={accountsFetching} onRetry={() => void refetchAccounts()} />}
                 </View>
 
                 <View className="flex-row items-center pt-5 border-t border-white/15" style={{ gap: 12 }}>
@@ -1174,7 +1117,7 @@ const DashboardScreen = ({ navigation }: any) => {
                       style={{ color: '#4ade80' }}
                       className="text-lg font-bold font-headline tracking-tight"
                     >
-                      {hideBalances ? "₵ ••••" : formatGHS(income)}
+                      {!hasFinancialSnapshot(summaryState) ? "—" : hideBalances ? "₵ ••••" : formatGHS(income)}
                     </Text>
                   </View>
 
@@ -1218,13 +1161,15 @@ const DashboardScreen = ({ navigation }: any) => {
                       style={{ color: '#f87171' }}
                       className="text-lg font-bold font-headline tracking-tight"
                     >
-                      {hideBalances ? "₵ ••••" : formatGHS(expense)}
+                      {!hasFinancialSnapshot(summaryState) ? "—" : hideBalances ? "₵ ••••" : formatGHS(expense)}
                     </Text>
                   </View>
                 </View>
 
+                {summaryState !== 'ready' && <FinancialDataNotice state={summaryState} label="monthly spending and income" dark retrying={summaryFetching} onRetry={() => void refetchSummary()} />}
+
                 {/* Safe to Spend Today Dynamic Budget Metric */}
-                {safeToSpendToday && (
+                {budgetsState === 'ready' && safeToSpendToday && (
                   <View
                     style={{
                       marginTop: 14,
@@ -1356,7 +1301,8 @@ const DashboardScreen = ({ navigation }: any) => {
               </GlassButton>
             </View>
 
-            {!budgets || budgets.length === 0 ? (
+            <FinancialDataNotice state={budgetsState} label="monthly budgets" dark={isDark} retrying={budgetsFetching} onRetry={() => void refetchBudgets()} />
+            {!hasFinancialSnapshot(budgetsState) ? null : !budgets || budgets.length === 0 ? (
               <GlassSurface radius={28}>
                 <View className="p-6 items-center">
                   <Text className={`font-headline font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'} text-base mb-1.5`}>No monthly budgets yet</Text>
@@ -1419,17 +1365,20 @@ const DashboardScreen = ({ navigation }: any) => {
               </View>
             )}
             {/* Pending Offline Queue Banner & Cards */}
+            {offlineStorageFailed && (
+              <Text className="text-amber-600 mb-3">Offline storage could not be accessed. Your saved entries have not been erased. Open Settings → Offline Queue to retry.</Text>
+            )}
             {offlineQueue.length > 0 && (
               <View className="mb-4">
                 <View className={`flex-row items-center justify-between px-4 py-2.5 rounded-2xl mb-2 ${isDark ? 'bg-amber-500/15 border border-amber-500/30' : 'bg-amber-50 border border-amber-200'}`}>
                   <View className="flex-row items-center flex-1 mr-2">
                     <Clock size={15} color="#f59e0b" />
                     <Text className={`ml-2 text-xs font-bold ${isDark ? 'text-amber-300' : 'text-amber-800'}`}>
-                      {offlineQueue.length} offline {offlineQueue.length === 1 ? 'transaction' : 'transactions'} waiting for internet
+                      {offlineQueue.length} {offlineQueue.length === 1 ? 'entry' : 'entries'} waiting to sync
                     </Text>
                   </View>
                   <TouchableOpacity
-                    onPress={() => syncTransactions()}
+                    onPress={() => void syncTransactions().catch(() => Alert.alert('Sync not confirmed', 'Your saved entries are retained. Try again in Settings.'))}
                     className="flex-row items-center px-3 py-1.5 rounded-xl bg-amber-500"
                   >
                     <RefreshCw size={12} color="#fff" />
@@ -1449,7 +1398,7 @@ const DashboardScreen = ({ navigation }: any) => {
                             {queued.description || queued.category_name || 'Offline Transaction'}
                           </Text>
                           <Text className="text-[10px] font-bold text-amber-500 uppercase tracking-wider">
-                            Waiting for internet • {queued.transaction_date}
+                            {queued.syncError ? 'Retry needed' : 'Waiting to sync'} • {queued.transaction_date}
                           </Text>
                         </View>
                       </View>
@@ -1458,7 +1407,18 @@ const DashboardScreen = ({ navigation }: any) => {
                           {queued.transaction_type === 'income' ? '+' : '-'}{formatGHS(queued.amount)}
                         </Text>
                         <TouchableOpacity
-                          onPress={() => removeOfflineTransactions([queued.client_id])}
+                          accessibilityLabel="Remove local pending entry"
+                          onPress={() => {
+                            const ownerId = user?.id;
+                            if (!ownerId) return;
+                            Alert.alert('Remove pending entry?', 'This removes the local copy only. If the server has already received it, it will remain in your history.', [
+                              { text: 'Cancel', style: 'cancel' },
+                              { text: 'Remove', style: 'destructive', onPress: () => {
+                                if (useAuthStore.getState().user?.id !== ownerId) return;
+                                void removeOfflineTransactions(ownerId, [queued.client_id]).catch(() => Alert.alert('Not removed', 'Could not update local storage.'));
+                              } },
+                            ]);
+                          }}
                           className="p-1.5 rounded-full bg-red-500/10"
                         >
                           <Trash2 size={14} color="#ef4444" />
@@ -1470,9 +1430,8 @@ const DashboardScreen = ({ navigation }: any) => {
               </View>
             )}
 
-            {isTransactionsLoading ? (
-              <ActivityIndicator size="large" color="#0d631b" className="py-8" />
-            ) : transactions.length === 0 && offlineQueue.length === 0 ? (
+            <FinancialDataNotice state={recentState} label="recent activity" dark={isDark} retrying={transactionsFetching} onRetry={() => void refetchTransactions()} />
+            {!hasFinancialSnapshot(recentState) ? null : transactions.length === 0 && offlineQueue.length === 0 ? (
               <GlassSurface radius={28}>
                 <View className="p-7 items-center">
                   <Text className={`font-headline font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'} text-base mb-1.5`}>No transactions recorded yet</Text>
@@ -1913,7 +1872,7 @@ const DashboardScreen = ({ navigation }: any) => {
                 <Text className={`text-2xl font-headline font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'}`}>All Transactions</Text>
                 {totalServerTransactions > 0 && (
                   <Text className={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'} mt-0.5`}>
-                    Showing {filteredTransactions.length} of {totalServerTransactions} total
+                    Showing {filteredTransactions.length} of {totalServerTransactions} matching
                   </Text>
                 )}
               </View>
@@ -1940,7 +1899,9 @@ const DashboardScreen = ({ navigation }: any) => {
                     paddingVertical: 2,
                   }}
                   selectionColor={isDark ? '#4ade80' : '#0d631b'}
-                  placeholder="Search note, category, amount..."
+                  placeholder="Search note, category, account, amount..."
+                  accessibilityLabel="Search transaction history"
+                  maxLength={100}
                   placeholderTextColor="#9CA3AF"
                   value={searchQuery}
                   onChangeText={setSearchQuery}
@@ -2144,7 +2105,7 @@ const DashboardScreen = ({ navigation }: any) => {
                   {/* Footer details: reset action */}
                   <View className="flex-row items-center justify-between border-t border-gray-200/50 dark:border-dark-outline-variant/10 pt-4">
                     <Text className={`text-xs font-body ${isDark ? 'text-gray-300' : 'text-gray-500'}`}>
-                      {filteredTransactions.length} results matching
+                      {totalServerTransactions} results matching
                     </Text>
                     <TouchableOpacity
                       onPress={clearAllFilters}
@@ -2158,49 +2119,73 @@ const DashboardScreen = ({ navigation }: any) => {
             )}
 
             {/* Transactions List */}
-            {isAllTransactionsLoading ? (
-              <ActivityIndicator size="large" color={isDark ? '#4ade80' : '#0d631b'} className="py-12" />
-            ) : filteredTransactions.length === 0 ? (
-              <View className="items-center py-12">
-                <Text className={`font-headline font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'} text-base mb-1`}>No transactions found</Text>
-                <Text className={`${isDark ? 'text-dark-on-surface-variant' : 'text-on-surface-variant'} font-body text-xs text-center mb-4`}>
-                  Try adjusting your search query or clearing active filters.
-                </Text>
-                {hasActiveFilters && (
-                  <TouchableOpacity
-                    onPress={clearAllFilters}
-                    className="px-4 py-2.5 rounded-xl bg-primary/15 border border-primary/25"
-                  >
-                    <Text className={`text-xs font-bold ${isDark ? 'text-[#4ade80]' : 'text-primary'}`}>Clear Filters</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
+            {historyFilters.error ? (
+              <Text accessibilityRole="alert" className="text-error text-sm py-6">{historyFilters.error}</Text>
+            ) : isAllTransactionsLoading ? (
+              <ActivityIndicator accessibilityLabel="Loading transactions" size="large" color={isDark ? '#4ade80' : '#0d631b'} className="py-12" />
             ) : (
-              <View className="space-y-1">
-                {filteredTransactions.map((item: any) => (
-                  <View key={item.id}>
-                    {renderTransactionItem({ item })}
+              <>
+                {isHistoryError && !isLoadMoreError && (
+                  <View className="items-center py-6">
+                    <Text accessibilityRole="alert" className={`font-headline font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'} text-base mb-1`}>Could not load transactions</Text>
+                    <Text className={`${isDark ? 'text-gray-400' : 'text-gray-500'} text-xs text-center mb-4`}>Check your connection and try again. Any displayed transactions may be out of date.</Text>
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      onPress={() => void refetchAllTransactions()}
+                      disabled={isHistoryFetching}
+                      className="px-4 py-3 rounded-xl bg-primary/15 border border-primary/25"
+                    >
+                      <Text className={`font-headline font-bold text-xs ${isDark ? 'text-[#4ade80]' : 'text-primary'}`}>Retry</Text>
+                    </TouchableOpacity>
                   </View>
-                ))}
-
-                {allTransactions.length < totalServerTransactions && (
+                )}
+                {!isHistoryError && filteredTransactions.length === 0 && !hasNextPage ? (
+                  <View className="items-center py-12">
+                    <Text className={`font-headline font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'} text-base mb-1`}>No transactions found</Text>
+                    <Text className={`${isDark ? 'text-dark-on-surface-variant' : 'text-on-surface-variant'} font-body text-xs text-center mb-4`}>
+                      {hasActiveFilters ? 'Try adjusting your search query or clearing active filters.' : 'Your recorded transactions will appear here.'}
+                    </Text>
+                    {hasActiveFilters && (
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        onPress={clearAllFilters}
+                        className="px-4 py-2.5 rounded-xl bg-primary/15 border border-primary/25"
+                      >
+                        <Text className={`font-headline font-bold text-xs ${isDark ? 'text-[#4ade80]' : 'text-primary'}`}>Clear Filters</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                ) : (
+                  <View className="space-y-1">
+                    {filteredTransactions.map((item) => (
+                      <View key={item.id}>
+                        {renderTransactionItem({ item })}
+                      </View>
+                    ))}
+                  </View>
+                )}
+                {isLoadMoreError && (
+                  <Text accessibilityRole="alert" className="text-error text-xs text-center mt-4">Could not load more transactions. Your loaded history is still available.</Text>
+                )}
+                {hasNextPage && (
                   <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={isLoadMoreError ? 'Retry loading more transactions' : 'Load more transactions'}
+                    accessibilityState={{ disabled: isHistoryFetching, busy: isLoadingMore }}
                     onPress={handleLoadMoreTransactions}
-                    disabled={isLoadingMore}
-                    className={`mt-4 py-3.5 rounded-2xl items-center justify-center border ${
-                      isDark ? 'bg-white/10 border-white/15' : 'bg-black/5 border-black/10'
-                    }`}
+                    disabled={isHistoryFetching}
+                    className={`mt-4 min-h-12 py-3.5 rounded-2xl items-center justify-center border ${isDark ? 'bg-white/10 border-white/15' : 'bg-black/5 border-black/10'}`}
                   >
                     {isLoadingMore ? (
                       <ActivityIndicator size="small" color={isDark ? '#4ade80' : '#0d631b'} />
                     ) : (
                       <Text className={`font-headline font-bold text-xs ${isDark ? 'text-[#4ade80]' : 'text-primary'}`}>
-                        Load More Transactions ({totalServerTransactions - allTransactions.length} remaining)
+                        {isLoadMoreError ? 'Retry Loading More' : `Load More Transactions (${Math.max(0, totalServerTransactions - filteredTransactions.length)} remaining)`}
                       </Text>
                     )}
                   </TouchableOpacity>
                 )}
-              </View>
+              </>
             )}
           </View>
         </BottomSheetScrollView>

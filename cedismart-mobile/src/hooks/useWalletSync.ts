@@ -2,7 +2,7 @@ import NetInfo from '@react-native-community/netinfo';
 import { useEffect } from 'react';
 import { AppState, DeviceEventEmitter, NativeModules, PermissionsAndroid, Platform } from 'react-native';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import apiClient, { getActiveTokens } from '../api/client';
+import apiClient, { getActiveTokens, profileGet } from '../api/client';
 import { useAuthStore } from '../stores/authStore';
 import { clearWalletSync, configureWalletSync, showWalletStatus, useWalletStatus } from '../services/walletSync';
 
@@ -12,7 +12,7 @@ export function useWalletSync() {
   const eligible = user?.has_premium_access ?? (user?.is_premium || user?.is_trial_active);
   const { data: linked } = useQuery({
     queryKey: ['accounts', user?.id],
-    queryFn: async () => (await apiClient.get('/accounts/')).data as { account_type: string }[],
+    queryFn: async () => (await profileGet(user?.id, '/accounts/')).data as { account_type: string }[],
     select: accounts => accounts.some(a => a.account_type === 'mobile_money'),
     enabled: Platform.OS === 'android' && !!user && !!eligible,
   });

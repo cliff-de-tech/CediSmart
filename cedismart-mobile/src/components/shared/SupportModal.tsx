@@ -70,10 +70,11 @@ import {
   ImageIcon,
   Paperclip,
 } from 'lucide-react-native';
-import apiClient from '../../api/client';
+import apiClient, { profileDelete, profileGet, profilePost } from '../../api/client';
 import { useAuthStore } from '../../stores/authStore';
 import { useThemeStore } from '../../stores/themeStore';
-import { useOfflineStore } from '../../stores/offlineStore';
+import { queueFor, useOfflineStore } from '../../stores/offlineStore';
+import { syncOwnerQueue } from '../../hooks/useOfflineSync';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import uuid from 'react-native-uuid';
 import { GlassSurface } from '../glass/GlassSurface';
@@ -508,9 +509,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const queryClient = useQueryClient();
   const navProp = useNavigation<any>();
   const nav = navigation || navProp;
-  const offlineQueue = useOfflineStore((state) => state.queue);
-  const removeOfflineTransactions = useOfflineStore((state) => state.removeTransactions);
   const { user } = useAuthStore();
+  const offlineQueue = useOfflineStore(state => queueFor(state, user?.id));
 
   // Clean and resolve user's actual first name (e.g. "Mr. Cliff" -> "Cliff")
   const rawDisplayName = userName || user?.full_name || '';
@@ -629,7 +629,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const { data: accounts } = useQuery<any[]>({
     queryKey: ['accounts', user?.id],
     queryFn: async () => {
-      const res = await apiClient.get('/accounts/');
+      const res = await profileGet(user?.id, '/accounts/');
       return res.data;
     },
     enabled: visible && !!user && supportType !== 'auth',
@@ -638,7 +638,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const { data: categories } = useQuery<any[]>({
     queryKey: ['categories', user?.id],
     queryFn: async () => {
-      const res = await apiClient.get('/categories/');
+      const res = await profileGet(user?.id, '/categories/');
       return res.data;
     },
     enabled: visible && !!user && supportType !== 'auth',
@@ -1215,27 +1215,21 @@ const SupportConversation: React.FC<SupportModalProps> = ({
       ]);
       const anyRefreshSuccess = refreshResults.some((r) => r.status === 'fulfilled');
 
-      // 2. Offline queue reconciliation: only remove succeeded items
+      // 2. Reuse the same idempotent, profile-pinned queue synchronizer.
       let queueReport = '• No transactions are waiting to upload.';
-      if (offlineQueue.length > 0) {
+      const ownerId = user?.id;
+      if (ownerId && offlineQueue.length > 0) {
         try {
-          const bulkRes = await apiClient.post('/transactions/bulk', {
-            transactions: offlineQueue,
-          });
-          const failedIds = new Set((bulkRes.data?.errors || []).map((e: any) => e.client_id));
-          const succeededIds = offlineQueue.filter((t) => !failedIds.has(t.client_id)).map((t) => t.client_id);
-          if (succeededIds.length > 0) {
-            removeOfflineTransactions(succeededIds);
-          }
-          if (failedIds.size === 0) {
-            queueReport = `• Uploaded ${succeededIds.length} pending transaction(s) successfully.`;
-          } else {
-            queueReport = `• ${failedIds.size} transaction(s) are still waiting for a stronger connection.`;
-          }
+          await syncOwnerQueue(ownerId, queryClient);
+          if (useAuthStore.getState().user?.id !== ownerId) return;
+          const remaining = queueFor(useOfflineStore.getState(), ownerId);
+          queueReport = remaining.length ? `• ${remaining.length} pending transaction(s) are retained for retry in Settings.` :
+            '• Pending transactions synced successfully.';
         } catch {
-          queueReport = `• ${offlineQueue.length} transaction(s) are waiting to upload when your internet reconnects.`;
+          queueReport = '• Pending transactions are retained. Check the Offline Queue in Settings.';
         }
       }
+      if (ownerId !== useAuthStore.getState().user?.id) return;
 
       const reportContent = anyRefreshSuccess
         ? `✅ **Check complete**\n\n• Your transactions and balances have been refreshed.\n${queueReport}\n\n**Did this solve your problem?**`
@@ -1464,15 +1458,15 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     const saved = new Set<string>();
     let unresolved = false;
     try {
-      const wallets = accounts || (await apiClient.get('/accounts/')).data;
-      const options = categories || (await apiClient.get('/categories/')).data;
+      const wallets = accounts || (await profileGet(user?.id, '/accounts/')).data;
+      const options = categories || (await profileGet(user?.id, '/categories/')).data;
       for (const { tx, key, index } of pending) {
         if (!mounted.current || useAuthStore.getState().user?.id !== user.id) break;
         const match = resolveProposal(tx, wallets, options);
         const clientId = msg.transactionIds?.[index];
         if (!match || !clientId) { unresolved = true; continue; }
         try {
-          await apiClient.post('/transactions/', {
+          await profilePost(user?.id, '/transactions/', {
             ...match, amount: Number(tx.amount), client_id: clientId,
             description: tx.description || tx.category_name,
             transaction_date: tx.transaction_date || new Date().toISOString().split('T')[0],
@@ -1505,7 +1499,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const handleUndoAutonomousTransaction = async (msgId: string, txId: string) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     try {
-      await apiClient.delete(`/transactions/${txId}`);
+      await profileDelete(user?.id, `/transactions/${txId}`);
       void Promise.allSettled([
         queryClient.invalidateQueries({ queryKey: ['accounts'] }),
         queryClient.invalidateQueries({ queryKey: ['transactions'] }),
@@ -1532,7 +1526,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     try {
       let catList = categories;
       if (!catList || catList.length === 0) {
-        const res = await apiClient.get('/categories/');
+        const res = await profileGet(user?.id, '/categories/');
         catList = res.data;
       }
       const targetCat = (catList || []).find((c: any) =>
@@ -1546,7 +1540,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
         return;
       }
       const now = new Date();
-      await apiClient.post('/budgets/', {
+      await profilePost(user?.id, '/budgets/', {
         category_id: targetCat.id,
         amount: Number(budget.monthly_limit),
         period_type: 'monthly',

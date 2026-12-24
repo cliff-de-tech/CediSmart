@@ -6,7 +6,8 @@ import { BottomSheetBackdrop, BottomSheetFlatList } from '@gorhom/bottom-sheet';
 import BottomSheet from './AppBottomSheet';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useThemeStore } from '../../stores/themeStore';
-import apiClient from '../../api/client';
+import { profileGet, profilePost } from '../../api/client';
+import { useAuthStore } from '../../stores/authStore';
 import { Landmark, Wallet, Smartphone, Plus, Check } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 
@@ -28,6 +29,7 @@ const AccountPicker: React.FC<AccountPickerProps> = ({ bottomSheetRef, onSelect 
   const isDark = theme === 'dark';
   const { hidden: hideBalances, formatGHS } = usePrivacy();
   const queryClient = useQueryClient();
+  const ownerId = useAuthStore(state => state.user?.id);
   const snapPoints = useMemo(() => ['60%', '92%'], []);
 
   const [showQuickCreate, setShowQuickCreate] = useState(false);
@@ -37,9 +39,10 @@ const AccountPicker: React.FC<AccountPickerProps> = ({ bottomSheetRef, onSelect 
   const [quickBalance, setQuickBalance] = useState('');
 
   const { data: accounts, isLoading } = useQuery<Account[]>({
-    queryKey: ['accounts'],
+    queryKey: ['accounts', ownerId],
+    enabled: !!ownerId,
     queryFn: async () => {
-      const response = await apiClient.get('/accounts/');
+      const response = await profileGet(ownerId, '/accounts/');
       return response.data;
     },
   });
@@ -51,10 +54,11 @@ const AccountPicker: React.FC<AccountPickerProps> = ({ bottomSheetRef, onSelect 
       provider?: string;
       opening_balance: number;
     }) => {
-      const res = await apiClient.post('/accounts/', payload);
+      const res = await profilePost(ownerId, '/accounts/', payload);
       return res.data as Account;
     },
     onSuccess: (newAccount) => {
+      if (useAuthStore.getState().user?.id !== ownerId) return;
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       setShowQuickCreate(false);

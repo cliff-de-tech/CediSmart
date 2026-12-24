@@ -6,7 +6,7 @@ import BottomSheet from './AppBottomSheet';
 import { useQuery } from '@tanstack/react-query';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useThemeStore } from '../../stores/themeStore';
-import apiClient from '../../api/client';
+import { profileGet } from '../../api/client';
 import {
   Tag,
   Utensils,
@@ -64,24 +64,29 @@ const CategoryPicker: React.FC<CategoryPickerProps> = ({ bottomSheetRef, type, o
   const user = useAuthStore((state) => state.user);
   const [recentIds, setRecentIds] = useState<string[]>([]);
 
-  const storageKey = `recent_categories_${type}`;
+  const storageKey = `recent_categories_${user?.id}_${type}`;
 
   useEffect(() => {
+    let current = true;
+    setRecentIds([]);
+    if (!user?.id) return;
     AsyncStorage.getItem(storageKey)
       .then((raw) => {
+        if (!current) return;
         if (raw) {
           setRecentIds(JSON.parse(raw));
         } else {
           setRecentIds([]);
         }
       })
-      .catch(() => setRecentIds([]));
-  }, [storageKey]);
+      .catch(() => { if (current) setRecentIds([]); });
+    return () => { current = false; };
+  }, [storageKey, user?.id]);
 
   const { data: categories, isLoading } = useQuery<Category[]>({
     queryKey: ['categories', type, user?.id],
     queryFn: async () => {
-      const response = await apiClient.get(`/categories/?type=${type}`);
+      const response = await profileGet(user?.id, `/categories/?type=${type}`);
       return response.data;
     },
     enabled: !!user?.id

@@ -15,7 +15,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useThemeStore } from '../../stores/themeStore';
 import { useAuthStore } from '../../stores/authStore';
 import { AndroidSmsSetup } from './AndroidSmsSetup';
-import apiClient from '../../api/client';
+import apiClient, { profileGet, profileDelete, profilePatch, profilePost } from '../../api/client';
+import { FinancialDataNotice } from '../../components/shared/FinancialDataNotice';
+import { financialDataState, hasFinancialSnapshot } from '../../utils/financialData';
 import { CoinBackground } from '../../components/shared/CoinBackground';
 import { SupportModal } from '../../components/shared/SupportModal';
 import { useFocusEffect } from '@react-navigation/native';
@@ -186,15 +188,16 @@ const AccountsScreen = ({ navigation, route }: any) => {
     return unsubscribe;
   }, [navigation, user?.id]);
 
-  const { data: accounts, isLoading, refetch } = useQuery<Account[]>({
+  const { data: accounts, isLoading, isError, isFetching, dataUpdatedAt, refetch } = useQuery<Account[]>({
     queryKey: ['accounts', user?.id],
     queryFn: async () => {
-      const response = await apiClient.get('/accounts/');
+      const response = await profileGet(user?.id, '/accounts/');
       return response.data;
     },
     enabled: !!user?.id
   });
 
+  const accountsState = financialDataState(accounts, isLoading, isError, dataUpdatedAt);
   const syncEligible = user?.has_premium_access ?? (user?.is_premium || user?.is_trial_active);
   useEffect(() => {
     if (!route.params?.openSmsSync) return;
@@ -245,11 +248,11 @@ const AccountsScreen = ({ navigation, route }: any) => {
   const saveCashMutation = useMutation({
     mutationFn: async (amount: number) => {
       if (cashAccount) {
-        return apiClient.patch(`/accounts/${cashAccount.id}`, {
+        return profilePatch(user?.id, `/accounts/${cashAccount.id}`, {
           reconcile_to_balance: amount
         });
       } else {
-        return apiClient.post('/accounts/', {
+        return profilePost(user?.id, '/accounts/', {
           name: 'Physical Cash',
           account_type: 'cash',
           provider: 'Cash',
@@ -271,7 +274,7 @@ const AccountsScreen = ({ navigation, route }: any) => {
 
   // Mutation to add a MoMo or Bank account
   const createMutation = useMutation({
-    mutationFn: (newAccount: any) => apiClient.post('/accounts/', newAccount),
+    mutationFn: (newAccount: any) => profilePost(user?.id, '/accounts/', newAccount),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       queryClient.invalidateQueries({ queryKey: ['reports'] });
@@ -287,7 +290,7 @@ const AccountsScreen = ({ navigation, route }: any) => {
 
   // Mutation to delete/disconnect account
   const deleteMutation = useMutation({
-    mutationFn: (accountId: string) => apiClient.delete(`/accounts/${accountId}`),
+    mutationFn: (accountId: string) => profileDelete(user?.id, `/accounts/${accountId}`),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       queryClient.invalidateQueries({ queryKey: ['reports'] });
@@ -458,7 +461,7 @@ const AccountsScreen = ({ navigation, route }: any) => {
                 </TouchableOpacity>
               </View>
               <Text className="text-white text-3xl font-extrabold tracking-tight">
-                {hiddenAccounts['total'] ? "₵ ••••" : formatGHS(totalBalance)}
+                {!hasFinancialSnapshot(accountsState) ? "—" : hiddenAccounts['total'] ? "₵ ••••" : formatGHS(totalBalance)}
               </Text>
               <Text className="text-white/60 text-[11px] mt-1">
                 Based on starting balances & recorded transactions
@@ -467,9 +470,8 @@ const AccountsScreen = ({ navigation, route }: any) => {
           </View>
         </GlassSurface>
 
-        {isLoading ? (
-          <ActivityIndicator size="large" color="#0A6E4A" className="mt-8" />
-        ) : (
+        <FinancialDataNotice state={accountsState} label="tracked accounts" dark={isDark} retrying={isFetching} onRetry={() => void refetch()} />
+        {!hasFinancialSnapshot(accountsState) ? null : (
           <View className="space-y-6 mb-12">
             {/* SOURCE CARDS */}
             <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest ml-1 mb-2`}>Add or Update Accounts</Text>

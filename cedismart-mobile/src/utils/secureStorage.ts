@@ -1,66 +1,59 @@
 import * as SecureStore from 'expo-secure-store';
-// @ts-ignore
+// @ts-ignore — legacy decrypt only, to migrate existing offline transactions.
 import aesjs from 'aes-js';
 
-const KEY_SIZE = 32; // 256 bits
+const oldKey = 'cedismart_storage_encryption_key';
+const newKey = 'cedismart_storage_encryption_key_v2';
+const format = 'gcm1:';
+const aad = () => new TextEncoder().encode('cedismart-offline-transactions-v2');
 
-// Generate a random key
-const generateKey = (): Uint8Array => {
-  const bytes = new Uint8Array(KEY_SIZE);
-  for (let i = 0; i < KEY_SIZE; i++) {
-    bytes[i] = Math.floor(Math.random() * 256);
+// The earlier queue used AES-CTR with a fixed counter. Preserve read access
+// for migration, but never create another legacy ciphertext or replace its key.
+async function decryptLegacy(hexString: string): Promise<string> {
+  const hexKey = await SecureStore.getItemAsync(oldKey);
+  if (!hexKey || !/^[a-f0-9]{64}$/i.test(hexKey) || !/^(?:[a-f0-9]{2})+$/i.test(hexString)) {
+    throw new Error('Legacy queue is unreadable');
   }
-  return bytes;
-};
+  const key = aesjs.utils.hex.toBytes(hexKey);
+  const encrypted = aesjs.utils.hex.toBytes(hexString);
+  const aesCtr = new aesjs.ModeOfOperation.ctr(key, new aesjs.Counter(5));
+  return aesjs.utils.utf8.fromBytes(aesCtr.decrypt(encrypted));
+}
 
-// Retrieve or generate key securely
-const getEncryptionKey = async (): Promise<Uint8Array> => {
-  const keyName = 'cedismart_storage_encryption_key';
-  const hexKey = await SecureStore.getItemAsync(keyName);
-  
-  if (!hexKey) {
-    const newKey = generateKey();
-    const generatedHex = aesjs.utils.hex.fromBytes(newKey);
-    await SecureStore.setItemAsync(keyName, generatedHex);
-    return newKey;
+let initialization: Promise<string> | undefined;
+async function storageKey(): Promise<string> {
+  if (!initialization) {
+    const pending = (async () => {
+      const existing = await SecureStore.getItemAsync(newKey);
+      if (existing) return existing;
+      const crypto = await import('expo-crypto');
+      const secret = await crypto.AESEncryptionKey.generate();
+      const encoded = await secret.encoded('hex');
+      await SecureStore.setItemAsync(newKey, encoded);
+      return encoded;
+    })();
+    initialization = pending;
+    void pending.finally(() => { if (initialization === pending) initialization = undefined; }).catch(() => {});
   }
-  
-  return aesjs.utils.hex.toBytes(hexKey);
-};
+  return initialization;
+}
 
-/**
- * Encrypt a text string using AES-256 CTR mode.
- */
-export const encryptData = async (text: string): Promise<string> => {
-  try {
-    const key = await getEncryptionKey();
-    const textBytes = aesjs.utils.utf8.toBytes(text);
-    
-    // Using a counter set to 5 as the starting vector
-    const aesCtr = new aesjs.ModeOfOperation.ctr(key, new aesjs.Counter(5));
-    const encryptedBytes = aesCtr.encrypt(textBytes);
-    
-    return aesjs.utils.hex.fromBytes(encryptedBytes);
-  } catch (error) {
-    console.error('[SecureStorage] Encryption error:', error);
-    throw error;
-  }
-};
+/** AES-GCM: native random nonce and authenticated ciphertext, versioned for migration. */
+export async function encryptData(text: string): Promise<string> {
+  const crypto = await import('expo-crypto');
+  const key = await crypto.AESEncryptionKey.import(await storageKey(), 'hex');
+  const sealed = await crypto.aesEncryptAsync(new TextEncoder().encode(text), key, { additionalData: aad() });
+  return format + await sealed.combined('base64');
+}
 
-/**
- * Decrypt a hex-encoded string back to text using AES-256 CTR mode.
- */
-export const decryptData = async (hexString: string): Promise<string> => {
-  try {
-    const key = await getEncryptionKey();
-    const encryptedBytes = aesjs.utils.hex.toBytes(hexString);
-    
-    const aesCtr = new aesjs.ModeOfOperation.ctr(key, new aesjs.Counter(5));
-    const decryptedBytes = aesCtr.decrypt(encryptedBytes);
-    
-    return aesjs.utils.utf8.fromBytes(decryptedBytes);
-  } catch (error) {
-    console.error('[SecureStorage] Decryption error:', error);
-    throw error;
-  }
-};
+export async function decryptData(value: string): Promise<string> {
+  if (!value.startsWith(format)) return decryptLegacy(value);
+  const encoded = await SecureStore.getItemAsync(newKey);
+  // A missing key is a storage failure, not an empty queue; never regenerate
+  // it while attempting to read existing encrypted financial records.
+  if (!encoded) throw new Error('Offline queue key is unavailable');
+  const crypto = await import('expo-crypto');
+  const key = await crypto.AESEncryptionKey.import(encoded, 'hex');
+  const sealed = crypto.AESSealedData.fromCombined(value.slice(format.length));
+  return new TextDecoder().decode(await crypto.aesDecryptAsync(sealed, key, { additionalData: aad() }));
+}

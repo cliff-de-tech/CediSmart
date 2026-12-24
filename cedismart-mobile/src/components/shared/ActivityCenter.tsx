@@ -6,17 +6,18 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Updates from 'expo-updates';
 import { usePrivacy } from '../../stores/privacyStore';
 import { useWalletStatus } from '../../services/walletSync';
-import { useOfflineStore } from '../../stores/offlineStore';
+import { queueFor, useOfflineStore } from '../../stores/offlineStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useThemeStore } from '../../stores/themeStore';
 import { appVersion, checkForUpdates } from '../../services/appUpdates';
 
 const changes = [
-  ['Continue a conversation', 'Open AI history on your phone or the web to pick up a signed-in chat. Only text syncs. Deleting a synced chat removes it on your other devices.'],
-  ['Wallet sync while offline', 'Android build 4 saves incoming wallet confirmations securely and retries after connectivity returns. Check Home for pending alerts.'],
-  ['Keep your amounts private', 'Use the eye on Home or Privacy mode in Settings to hide amounts throughout this device.'],
-  ['Fresh balances', 'Changes to your transactions, wallets and budgets refresh on your other active devices.'],
-  ['Your notifications', 'The bell brings together new activity, budget warnings, reminders and updates.'],
+  ['Reliable transaction history', 'Search and filter your full recorded history, including account, amount and date. Retry a failed load instead of losing your place.'],
+  ['Private offline transactions', 'Pending manual entries stay with the profile that owns them. Check waiting or failed entries and retry them without guessing or duplicating transactions.'],
+  ['Know when data is unavailable', 'Home, Accounts, Budgets and Reports distinguish loading, unavailable and last saved data from a real zero balance.'],
+  ['Complete monthly statements', 'PDF statements use all transactions in the selected month and the recorded income and expense totals.'],
+  ['Safer Android account deletion', 'Confirm the selected profile by typing DELETE before submitting.'],
+  ['Keep downloaded updates', 'If installing an already downloaded APK is interrupted, return to App & System and choose Install Update. Android still verifies and approves the installation.'],
 ];
 
 type Props = {
@@ -29,7 +30,7 @@ export function ActivityCenter({ transactions = [], budgets = [], releaseOnly }:
   const owner = useAuthStore(s => s.user?.id);
   const dark = useThemeStore(s => s.theme === 'dark');
   const { formatGHS } = usePrivacy();
-  const offline = useOfflineStore(s => s.queue.length);
+  const offline = useOfflineStore(s => queueFor(s, owner).length);
   const { pendingAlerts, message } = useWalletStatus();
   const { isUpdatePending } = Updates.useUpdates();
   const [page, setPage] = useState<'alerts'|'changes'|null>(null);

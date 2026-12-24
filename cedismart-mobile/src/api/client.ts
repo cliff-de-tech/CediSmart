@@ -1,5 +1,7 @@
 import { clearWalletSync } from '../services/walletSync';
-import axios, { AxiosInstance, InternalAxiosRequestConfig } from 'axios';
+import { useAuthStore } from '../stores/authStore';
+import axios, { AxiosInstance, AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
+import { toByteArray } from 'base64-js';
 import * as SecureStore from 'expo-secure-store';
 
 /**
@@ -22,20 +24,56 @@ const apiClient: AxiosInstance = axios.create({
   },
 });
 
-// Mutex-like flags for handling concurrent 401s
-let isRefreshing = false;
-let failedQueue: any[] = [];
-
-const processQueue = (error: any, token: string | null = null) => {
-  failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error);
-    } else {
-      prom.resolve(token);
-    }
-  });
-  failedQueue = [];
+// Every authenticated request is fenced to the session in which it began.
+// Financial profile queries additionally pin the token's subject to their cache key.
+type ScopedConfig = InternalAxiosRequestConfig & {
+  _sessionRevision?: number;
+  _profileId?: string;
+  _retry?: boolean;
 };
+let sessionRevision = 0;
+let changingSession = false;
+let writeTail: Promise<unknown> = Promise.resolve();
+function serializeWrite<T>(operation: () => Promise<T>): Promise<T> {
+  const work = writeTail.then(operation);
+  writeTail = work.catch(() => {});
+  return work;
+}
+export function sessionChanged(revision: number): boolean {
+  return changingSession || revision !== sessionRevision;
+}
+export function currentSessionRevision(): number { return sessionRevision; }
+function assertSession(revision: number) {
+  if (sessionChanged(revision)) throw new Error('Profile session changed; please try again.');
+}
+export function tokenOwner(token: string | null): string | null {
+  if (!token) return null;
+  try {
+    const payloadPart = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = payloadPart.padEnd(Math.ceil(payloadPart.length / 4) * 4, '=');
+    const payload = JSON.parse(new TextDecoder().decode(toByteArray(padded)));
+    return typeof payload?.sub === 'string' ? payload.sub : null;
+  } catch { return null; }
+}
+function assertProfile(ownerId: string | undefined, token: string | null) {
+  if (ownerId !== undefined && (tokenOwner(token) !== ownerId || useAuthStore.getState().user?.id !== ownerId)) throw new Error('Profile session changed; please try again.');
+}
+function profileConfig(ownerId: string | undefined, config?: AxiosRequestConfig): AxiosRequestConfig {
+  if (!ownerId) throw new Error('Sign in before opening your financial data.');
+  return { ...config, _profileId: ownerId, _sessionRevision: sessionRevision } as AxiosRequestConfig;
+}
+export async function profileGet<T = any>(ownerId: string | undefined, url: string, config?: AxiosRequestConfig) {
+  return apiClient.get<T>(url, profileConfig(ownerId, config));
+}
+export async function profilePost<T = any>(ownerId: string | undefined, url: string, data?: unknown, config?: AxiosRequestConfig) {
+  return apiClient.post<T>(url, data, profileConfig(ownerId, config));
+}
+export async function profilePatch<T = any>(ownerId: string | undefined, url: string, data?: unknown, config?: AxiosRequestConfig) {
+  return apiClient.patch<T>(url, data, profileConfig(ownerId, config));
+}
+export async function profileDelete<T = any>(ownerId: string | undefined, url: string, config?: AxiosRequestConfig) {
+  return apiClient.delete<T>(url, profileConfig(ownerId, config));
+}
 
 // --- Multi-Account Session Helpers ---
 export const getActiveSessionPhone = async (): Promise<string | null> => {
@@ -57,132 +95,139 @@ export const getActiveTokens = async (): Promise<{ access: string | null; refres
 };
 
 export const setActiveTokens = async (phone: string, access: string, refresh: string): Promise<void> => {
+  const revision = ++sessionRevision;
+  changingSession = true;
   clearWalletSync();
-  const sanitized = phone.replace(/[^\w.-]/g, '');
-  await SecureStore.setItemAsync('active_session_phone', phone);
-  await SecureStore.setItemAsync(`session_access_token_${sanitized}`, access);
-  await SecureStore.setItemAsync(`session_refresh_token_${sanitized}`, refresh);
-  
-  // Legacy fallback support
-  await SecureStore.setItemAsync('access_token', access);
-  await SecureStore.setItemAsync('refresh_token', refresh);
-};
-
-export const clearActiveSession = async (phone: string): Promise<void> => {
-  // NOTE: We intentionally do NOT delete the per-account tokens
-  // (session_access_token_${sanitized}, session_refresh_token_${sanitized})
-  // so the user can switch back to this account later without re-authenticating.
-  const activePhone = await getActiveSessionPhone();
-  if (activePhone === phone) {
-    clearWalletSync();
-    await SecureStore.deleteItemAsync('active_session_phone');
-    await SecureStore.deleteItemAsync('access_token');
-    await SecureStore.deleteItemAsync('refresh_token');
+  try {
+    await serializeWrite(async () => {
+      if (revision !== sessionRevision) throw new Error('Profile session changed.');
+      const sanitized = phone.replace(/[^\w.-]/g, '');
+      await SecureStore.setItemAsync(`session_access_token_${sanitized}`, access);
+      await SecureStore.setItemAsync(`session_refresh_token_${sanitized}`, refresh);
+      await SecureStore.setItemAsync('active_session_phone', phone);
+      await SecureStore.setItemAsync('access_token', access);
+      await SecureStore.setItemAsync('refresh_token', refresh);
+    });
+  } finally {
+    if (revision === sessionRevision) changingSession = false;
   }
 };
 
-// --- Request Interceptor ---
-apiClient.interceptors.request.use(
-  async (config: InternalAxiosRequestConfig) => {
-    const isPublicEndpoint = config.url && (
-      config.url.includes('/auth/login') ||
-      config.url.includes('/auth/register') ||
-      config.url.includes('/auth/verify-otp') ||
-      config.url.includes('/auth/token/refresh') ||
-      config.url.includes('/support/chat') ||
-      config.url.includes('/support/escalate')
-    );
-
-    if (!isPublicEndpoint) {
-      const { access } = await getActiveTokens();
-      if (access && config.headers) {
-        config.headers.Authorization = `Bearer ${access}`;
+export const clearActiveSession = async (phone: string): Promise<void> => {
+  const revision = ++sessionRevision;
+  changingSession = true;
+  try {
+    await serializeWrite(async () => {
+      if (revision !== sessionRevision) return;
+      const activePhone = await getActiveSessionPhone();
+      if (activePhone === phone) {
+        clearWalletSync();
+        await SecureStore.deleteItemAsync('active_session_phone');
+        await SecureStore.deleteItemAsync('access_token');
+        await SecureStore.deleteItemAsync('refresh_token');
       }
-    }
-    return config;
-  },
-  (error) => Promise.reject(error)
+    });
+  } finally {
+    if (revision === sessionRevision) changingSession = false;
+  }
+};
+
+const isPublic = (config?: InternalAxiosRequestConfig) => !!config?.url && (
+  config.url.includes('/auth/login') ||
+  config.url.includes('/auth/register') ||
+  config.url.includes('/auth/verify-otp') ||
+  config.url.includes('/auth/token/refresh') ||
+  config.url.includes('/support/chat') ||
+  config.url.includes('/support/escalate')
 );
 
-// --- Response Interceptor ---
-apiClient.interceptors.response.use(
-  (response) => response,
-  async (error) => {
-    const originalRequest = error.config;
+// --- Request Interceptor ---
+apiClient.interceptors.request.use(async (input) => {
+  const config = input as ScopedConfig;
+  if (!isPublic(config) || config._profileId !== undefined) {
+    const revision = config._sessionRevision ?? sessionRevision;
+    config._sessionRevision = revision;
+    assertSession(revision);
+    const { access } = await getActiveTokens();
+    assertSession(revision);
+    assertProfile(config._profileId, access);
+    if (access && config.headers) config.headers.Authorization = `Bearer ${access}`;
+  }
+  return config;
+});
 
-    const isPublicEndpoint = originalRequest?.url && (
-      originalRequest.url.includes('/auth/login') ||
-      originalRequest.url.includes('/auth/register') ||
-      originalRequest.url.includes('/auth/verify-otp') ||
-      originalRequest.url.includes('/auth/token/refresh') ||
-      originalRequest.url.includes('/support/chat') ||
-      originalRequest.url.includes('/support/escalate')
-    );
-
-    // If error is 401, we haven't retried yet, and it is not a public auth endpoint
-    if (error.response?.status === 401 && !originalRequest._retry && !isPublicEndpoint) {
-      if (isRefreshing) {
-        // Queue the request while refresh is in flight
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject });
-        })
-          .then((token) => {
-            originalRequest.headers.Authorization = `Bearer ${token}`;
-            return apiClient(originalRequest);
-          })
-          .catch((err) => Promise.reject(err));
-      }
-
-      originalRequest._retry = true;
-      isRefreshing = true;
-
-      try {
-        const { refresh } = await getActiveTokens();
-        if (!refresh) throw new Error('No refresh token');
-
-        // Attempt to refresh
-        const response = await axios.post(`${BASE_URL}/auth/token/refresh`, {
-          refresh_token: refresh,
-        });
-
-        const { access_token, refresh_token } = response.data;
-        
-        // Save new access token
-        const activePhone = await getActiveSessionPhone();
+const refreshes = new Map<number, Promise<string>>();
+function refreshSession(revision: number, ownerId?: string): Promise<string> {
+  const existing = refreshes.get(revision);
+  if (existing) return existing;
+  const work = (async () => {
+    assertSession(revision);
+    const activePhone = await getActiveSessionPhone();
+    const { access, refresh } = await getActiveTokens();
+    assertSession(revision);
+    assertProfile(ownerId, access);
+    if (!refresh) throw new Error('No refresh token');
+    try {
+      const response = await axios.post(`${BASE_URL}/auth/token/refresh`, { refresh_token: refresh });
+      const { access_token, refresh_token } = response.data;
+      // A refresh for A may not overwrite B's credentials.
+      assertSession(revision);
+      if (tokenOwner(access) && tokenOwner(access_token) !== tokenOwner(access)) throw new Error('Refreshed token belongs to another profile.');
+      await serializeWrite(async () => {
+        assertSession(revision);
         if (activePhone) {
           const sanitized = activePhone.replace(/[^\w.-]/g, '');
           await SecureStore.setItemAsync(`session_access_token_${sanitized}`, access_token);
-          if (refresh_token) {
-            await SecureStore.setItemAsync(`session_refresh_token_${sanitized}`, refresh_token);
-          }
+          if (refresh_token) await SecureStore.setItemAsync(`session_refresh_token_${sanitized}`, refresh_token);
         }
         await SecureStore.setItemAsync('access_token', access_token);
-        if (refresh_token) {
-          await SecureStore.setItemAsync('refresh_token', refresh_token);
-        }
-
-        processQueue(null, access_token);
-        originalRequest.headers.Authorization = `Bearer ${access_token}`;
-        return apiClient(originalRequest);
-      } catch (refreshError) {
-        processQueue(refreshError, null);
-        
-        // Force logout on refresh failure
-        const activePhone = await getActiveSessionPhone();
-        if (activePhone) {
-          await clearActiveSession(activePhone);
-        } else {
+        if (refresh_token) await SecureStore.setItemAsync('refresh_token', refresh_token);
+      });
+      assertSession(revision);
+      return access_token as string;
+    } catch (error: any) {
+      // Temporary loss of connection is not an invalid session. Never log out
+      // another profile or destroy its credentials on an old refresh response.
+      if (!sessionChanged(revision) && (error.response?.status === 401 || error.response?.status === 403)) {
+        if (activePhone) await clearActiveSession(activePhone);
+        else await serializeWrite(async () => {
+          assertSession(revision);
           clearWalletSync();
           await SecureStore.deleteItemAsync('access_token');
           await SecureStore.deleteItemAsync('refresh_token');
-        }
-        return Promise.reject(refreshError);
-      } finally {
-        isRefreshing = false;
+          sessionRevision++;
+        });
       }
+      throw error;
     }
+  })();
+  refreshes.set(revision, work);
+  void work.finally(() => refreshes.delete(revision)).catch(() => {});
+  return work;
+}
 
-    return Promise.reject(error);
+// --- Response Interceptor ---
+apiClient.interceptors.response.use(
+  (response) => {
+    const config = response.config as ScopedConfig;
+    if (config._sessionRevision !== undefined) assertSession(config._sessionRevision);
+    if (config._profileId !== undefined && useAuthStore.getState().user?.id !== config._profileId) throw Error('Profile session changed; please try again.');
+    return response;
+  },
+  async (error) => {
+    const config = error.config as ScopedConfig | undefined;
+    if (!config) throw error;
+    const revision = config._sessionRevision;
+    if (revision !== undefined) assertSession(revision);
+    if (error.response?.status === 401 && revision !== undefined && !config._retry && (!isPublic(config) || config._profileId !== undefined)) {
+      config._retry = true;
+      const token = await refreshSession(revision, config._profileId);
+      assertSession(revision);
+      assertProfile(config._profileId, token);
+      config.headers.Authorization = `Bearer ${token}`;
+      return apiClient(config);
+    }
+    throw error;
   }
 );
 

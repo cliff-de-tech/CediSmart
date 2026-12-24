@@ -91,6 +91,109 @@ async def test_list_transactions(client: AsyncClient, make_user) -> None:
     assert len(body["data"]) == 1
 
 
+async def test_list_history_filters_search_and_paginates_before_limit(
+    client: AsyncClient, make_user
+) -> None:
+    _, account_id, category_id, headers = await _setup(client, make_user)
+    bank = await client.post(
+        "/api/v1/accounts/",
+        json={"name": "Special bank", "account_type": "bank", "opening_balance": "1000.00"},
+        headers=headers,
+    )
+    assert bank.status_code == 201
+    bank_id = bank.json()["id"]
+    ids = []
+    for overrides in [
+        {
+            "account_id": bank_id,
+            "amount": "12.50",
+            "description": "Old fare",
+            "transaction_date": "2026-03-01",
+        },
+        {
+            "account_id": bank_id,
+            "amount": "15.00",
+            "description": "Old meal",
+            "transaction_date": "2026-03-02",
+        },
+        {"amount": "200.00", "description": "Newest", "transaction_date": "2026-04-02"},
+    ]:
+        created = await client.post(
+            "/api/v1/transactions/",
+            json=_tx_payload(account_id, category_id) | overrides,
+            headers=headers,
+        )
+        assert created.status_code == 201
+        ids.append(created.json()["id"])
+
+    # Newest row is outside the filters: the older records must still be on page 1.
+    for page, expected in [(1, ids[1]), (2, ids[0])]:
+        resp = await client.get(
+            "/api/v1/transactions/",
+            params={
+                "start_date": "2026-03-01",
+                "end_date": "2026-03-02",
+                "min_amount": "12.50",
+                "max_amount": "15",
+                "category_id": category_id,
+                "account_id": bank_id,
+                "transaction_type": "expense",
+                "search": "special bank",
+                "page": page,
+                "per_page": 1,
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        assert resp.json()["pagination"]["total"] == 2
+        assert [tx["id"] for tx in resp.json()["data"]] == [expected]
+
+    amount = await client.get("/api/v1/transactions/", params={"search": "12.50"}, headers=headers)
+    assert amount.status_code == 200
+    assert [tx["id"] for tx in amount.json()["data"]] == [ids[0]]
+    literal = await client.get("/api/v1/transactions/", params={"search": "%"}, headers=headers)
+    assert literal.status_code == 200
+    assert literal.json()["pagination"]["total"] == 0
+
+
+async def test_history_invalid_ranges_are_rejected(client: AsyncClient, make_user) -> None:
+    _, _, _, headers = await _setup(client, make_user)
+    for params in [
+        {"start_date": "2026-04-02", "end_date": "2026-04-01"},
+        {"min_amount": "100", "max_amount": "10"},
+        {"min_amount": "-1"},
+        {"min_amount": "1.001"},
+    ]:
+        response = await client.get("/api/v1/transactions/", params=params, headers=headers)
+        assert response.status_code == 422, response.text
+
+
+async def test_history_search_is_profile_scoped_and_excludes_deleted(
+    client: AsyncClient, make_user
+) -> None:
+    _, account_id, category_id, headers = await _setup(client, make_user)
+    other = await make_user(phone="+233245555555")
+    created = await client.post(
+        "/api/v1/transactions/",
+        json=_tx_payload(account_id, category_id, description="Only my fare"),
+        headers=headers,
+    )
+    assert created.status_code == 201
+    response = await client.get(
+        "/api/v1/transactions/",
+        params={"search": "Only my fare"},
+        headers=make_auth_headers(other.id),
+    )
+    assert response.status_code == 200
+    assert response.json()["pagination"]["total"] == 0
+    await client.delete(f"/api/v1/transactions/{created.json()['id']}", headers=headers)
+    response = await client.get(
+        "/api/v1/transactions/", params={"search": "Only my fare"}, headers=headers
+    )
+    assert response.status_code == 200
+    assert response.json()["pagination"]["total"] == 0
+
+
 # ---------------------------------------------------------------------------
 # GET /{id}
 # ---------------------------------------------------------------------------

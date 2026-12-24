@@ -63,7 +63,7 @@ import { VoiceCapture } from '../../services/voiceCapture';
 import { SupportHeader } from '../shared/SupportHeader';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAuthStore } from '../../stores/authStore';
-import apiClient from '../../api/client';
+import apiClient, { profileGet, profilePost } from '../../api/client';
 import { formatGHS } from '../../utils/currency';
 import { voiceText, voiceProposal, supportHistory, resolveProposal } from '../../services/supportUi';
 import type { Message } from '../shared/SupportModal';
@@ -319,7 +319,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const { data: accounts } = useQuery<any[]>({
     queryKey: ['accounts', user?.id],
     queryFn: async () => {
-      const res = await apiClient.get('/accounts/');
+      const res = await profileGet(user?.id, '/accounts/');
       return res.data;
     },
     enabled: visible && !!user && supportType !== 'auth',
@@ -328,7 +328,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const { data: categories } = useQuery<any[]>({
     queryKey: ['categories', user?.id],
     queryFn: async () => {
-      const res = await apiClient.get('/categories/');
+      const res = await profileGet(user?.id, '/categories/');
       return res.data;
     },
     enabled: visible && !!user && supportType !== 'auth',
@@ -908,7 +908,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
             const latestAccounts = await queryClient.fetchQuery<any[]>({
               queryKey: ['accounts', user?.id],
               queryFn: async () => {
-                const accountResponse = await apiClient.get('/accounts/');
+                const accountResponse = await profileGet(user?.id, '/accounts/');
                 return accountResponse.data;
               },
               staleTime: 0,
@@ -951,7 +951,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
             const latestBudgets = await queryClient.fetchQuery<any[]>({
               queryKey: ['budgets', user?.id],
               queryFn: async () => {
-                const res = await apiClient.get('/budgets/');
+                const res = await profileGet(user?.id, '/budgets/');
                 return res.data;
               },
               staleTime: 0,
@@ -992,7 +992,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
           setActionToast(null);
           try {
             const now = new Date();
-            const res = await apiClient.get('/reports/monthly', {
+            const res = await profileGet(user?.id, '/reports/monthly', {
               params: { year: now.getFullYear(), month: now.getMonth() + 1 },
             });
             const data = res.data;
@@ -1149,8 +1149,8 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       const proposal = voiceProposal(payload);
       if (!proposal) return 'Please include the amount and category. Nothing was saved.';
       const numericAmount = proposal.amount;
-      const wallets = accounts || (await apiClient.get('/accounts/')).data;
-      const options = categories || (await apiClient.get('/categories/')).data;
+      const wallets = accounts || (await profileGet(user?.id, '/accounts/')).data;
+      const options = categories || (await profileGet(user?.id, '/categories/')).data;
       if (!isCurrentTurn(turn)) return '';
       const match = resolveProposal(proposal, wallets, options);
       if (!match || !proposal.wallet_name) {
@@ -1173,7 +1173,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       };
 
       if (!isCurrentTurn(turn)) return '';
-      await apiClient.post('/transactions/', txPayload);
+      await profilePost(user?.id, '/transactions/', txPayload);
 
       // Invalidate all related caches across the app so changes reflect immediately!
       queryClient.invalidateQueries({ queryKey: ['transactions'] });

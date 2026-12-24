@@ -3,13 +3,16 @@ import React, { useState, useMemo, useCallback } from 'react';
 import { GlassSurface } from '../../components/glass/GlassSurface';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useGlassTabBarMetrics } from '../../components/glass/useGlassTabBarMetrics';
-import { View, Text, TouchableOpacity, ScrollView, ActivityIndicator, RefreshControl, useWindowDimensions } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView, ActivityIndicator, Alert, RefreshControl, useWindowDimensions } from 'react-native';
 import { useQuery } from '@tanstack/react-query';
 import { BarChart, LineChart } from "react-native-gifted-charts";
 import { ChevronLeft, ChevronRight, PieChart as PieIcon, TrendingUp, ArrowDownCircle, ArrowUpCircle, FileText } from 'lucide-react-native';
 import { useThemeStore } from '../../stores/themeStore';
 import { useAuthStore } from '../../stores/authStore';
-import apiClient from '../../api/client';
+import { profileGet } from '../../api/client';
+import { FinancialDataNotice } from '../../components/shared/FinancialDataNotice';
+import { financialDataState, hasFinancialSnapshot } from '../../utils/financialData';
+import { loadMonthlyStatement } from '../../services/monthlyStatement';
 import { CoinBackground } from '../../components/shared/CoinBackground';
 import { generateAndSharePdfStatement } from '../../utils/statementGenerator';
 import * as Haptics from 'expo-haptics';
@@ -26,34 +29,34 @@ const ReportsScreen = () => {
   const month = currentDate.getMonth() + 1;
 
   // 1. Fetch Monthly Summary (KPIs)
-  const { data: summary, isLoading: isSummaryLoading, refetch: refetchSummary } = useQuery({
+  const { data: summary, isLoading: isSummaryLoading, isError: summaryError, isFetching: summaryFetching, dataUpdatedAt: summaryUpdatedAt, refetch: refetchSummary } = useQuery({
     queryKey: ['reports', user?.id, 'monthly', year, month],
     enabled: !!user?.id,
     queryFn: async () => {
-      const response = await apiClient.get(`/reports/monthly?year=${year}&month=${month}`);
+      const response = await profileGet(user?.id, `/reports/monthly?year=${year}&month=${month}`);
       return response.data;
     }
   });
 
   // 2. Fetch Category Breakdown
-  const { data: categoryData, isLoading: isCategoryLoading, refetch: refetchCategory } = useQuery({
+  const { data: categoryData, isLoading: isCategoryLoading, isError: categoryError, isFetching: categoryFetching, dataUpdatedAt: categoryUpdatedAt, refetch: refetchCategory } = useQuery({
     queryKey: ['reports', user?.id, 'categories', year, month],
     enabled: !!user?.id,
     queryFn: async () => {
       // We'll use the whole month for the breakdown
       const start = `${year}-${month.toString().padStart(2, '0')}-01`;
-      const end = new Date(year, month, 0).toISOString().split('T')[0];
-      const response = await apiClient.get(`/reports/categories?start_date=${start}&end_date=${end}&transaction_type=expense`);
+      const end = `${year}-${String(month).padStart(2, '0')}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
+      const response = await profileGet(user?.id, `/reports/categories?start_date=${start}&end_date=${end}&transaction_type=expense`);
       return response.data;
     }
   });
 
   // 3. Fetch 6-Month Trend
-  const { data: trendData, isLoading: isTrendLoading, refetch: refetchTrend } = useQuery({
+  const { data: trendData, isLoading: isTrendLoading, isError: trendError, isFetching: trendFetching, dataUpdatedAt: trendUpdatedAt, refetch: refetchTrend } = useQuery({
     queryKey: ['reports', user?.id, 'trends', year, month],
     enabled: !!user?.id,
     queryFn: async () => {
-      const response = await apiClient.get(`/reports/trends?months=6&end_year=${year}&end_month=${month}`);
+      const response = await profileGet(user?.id, `/reports/trends?months=6&end_year=${year}&end_month=${month}`);
       return response.data;
     }
   });
@@ -88,49 +91,15 @@ const ReportsScreen = () => {
   const handleDownloadPdfStatement = async () => {
     setIsDownloadingPdf(true);
     try {
-      const monthStr = `${year}-${month.toString().padStart(2, '0')}`;
-      const start = `${monthStr}-01`;
-      const end = new Date(year, month, 0).toISOString().split('T')[0];
-
-      const txRes = await apiClient.get(
-        `/transactions/?start_date=${start}&end_date=${end}&per_page=100`
-      );
-
-      const totalIncome = parseFloat(summary?.total_income || 0);
-      const totalExpense = parseFloat(summary?.total_expense || 0);
-      const netSavings = parseFloat(summary?.net_savings || 0);
-      const savingsRate = parseFloat(summary?.savings_rate || 0);
-
-      const categoryBreakdown = (categoryData?.categories || []).map((c: any) => ({
-        name: c.name,
-        amount: parseFloat(c.amount || 0),
-        percentage: parseFloat(c.percentage || 0),
-      }));
-
-      const transactions = (txRes.data?.data || []).map((t: any) => ({
-        date: t.transaction_date,
-        description: t.description || t.category?.name || 'Transaction',
-        category: t.category?.name || 'General',
-        account: t.account?.name || 'Wallet',
-        type: t.transaction_type,
-        amount: parseFloat(t.amount || 0),
-      }));
-
-      await generateAndSharePdfStatement({
-        userName: user?.full_name || 'CediSmart Member',
-        userPhone: user?.phone || '',
-        monthName: `${monthName} ${year}`,
-        totalIncome,
-        totalExpense,
-        netSavings,
-        savingsRate,
-        categoryBreakdown,
-        transactions,
-      });
+      if (!user?.id) throw new Error('No active profile');
+      const statement = await loadMonthlyStatement(user.id, year, month);
+      if (useAuthStore.getState().user?.id !== user.id) throw new Error('Account changed');
+      await generateAndSharePdfStatement(statement, () => useAuthStore.getState().user?.id === user.id);
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (e) {
       console.error('Error generating PDF statement:', e);
+      Alert.alert('Statement unavailable', 'Could not load a complete statement. Please retry while online.');
     } finally {
       setIsDownloadingPdf(false);
     }
@@ -203,7 +172,14 @@ const ReportsScreen = () => {
     </GlassSurface>
   );
 
-  const isLoading = isSummaryLoading || isCategoryLoading || isTrendLoading;
+  const reportStates = [
+    financialDataState(summary, isSummaryLoading, summaryError, summaryUpdatedAt),
+    financialDataState(categoryData, isCategoryLoading, categoryError, categoryUpdatedAt),
+    financialDataState(trendData, isTrendLoading, trendError, trendUpdatedAt),
+  ];
+  const reportState = reportStates.includes('unavailable') ? 'unavailable' : reportStates.includes('loading') ? 'loading' :
+    reportStates.includes('stale') ? 'stale' : 'ready';
+  const reportFetching = summaryFetching || categoryFetching || trendFetching;
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} className={`flex-1 ${isDark ? 'bg-dark-background' : 'bg-background'}`}>
@@ -217,7 +193,7 @@ const ReportsScreen = () => {
           <Text className={`text-3xl font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'}`}>Reports</Text>
           <TouchableOpacity
             onPress={handleDownloadPdfStatement}
-            disabled={isDownloadingPdf}
+            disabled={isDownloadingPdf || reportState !== 'ready'}
             className={`px-3 py-1.5 rounded-full border flex-row items-center ${isDark ? 'bg-emerald-950/60 border-emerald-500/30' : 'bg-emerald-50 border-emerald-200'}`}
           >
             {isDownloadingPdf ? (
@@ -267,9 +243,10 @@ const ReportsScreen = () => {
           />
         }
       >
-        {isLoading ? (
-          <ActivityIndicator size="large" color="#0A6E4A" className="mt-20" />
-        ) : (
+        <View style={{ paddingHorizontal: 24 }}>
+          <FinancialDataNotice state={reportState} label="monthly reports" dark={isDark} retrying={reportFetching} onRetry={() => void onRefresh()} />
+        </View>
+        {!hasFinancialSnapshot(reportState) ? null : (
           <View className="px-6 py-4">
             
             {/* KPI Row */}

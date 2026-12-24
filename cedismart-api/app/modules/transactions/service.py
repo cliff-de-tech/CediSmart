@@ -14,16 +14,19 @@ Business rules enforced here:
 import asyncio
 import json
 import logging
+import re
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, cast
 
 import redis.asyncio as aioredis
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import String, case, func, or_, select
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.exceptions import AppException
 from app.modules.accounts.models import FinancialAccount
@@ -160,6 +163,8 @@ async def list_transactions(
     account_id: uuid.UUID | None = None,
     transaction_type: str | None = None,
     search: str | None = None,
+    min_amount: Decimal | None = None,
+    max_amount: Decimal | None = None,
 ) -> tuple[list[Transaction], int]:
     """Return a paginated, filtered list of transactions for the user.
 
@@ -179,10 +184,26 @@ async def list_transactions(
         )
     )
 
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise AppException(
+            status_code=422,
+            error_code="INVALID_DATE_RANGE",
+            message="Start date must not be after end date.",
+        )
+    if min_amount is not None and max_amount is not None and min_amount > max_amount:
+        raise AppException(
+            status_code=422,
+            error_code="INVALID_AMOUNT_RANGE",
+            message="Minimum amount must not exceed maximum amount.",
+        )
     if start_date is not None:
         base = base.where(Transaction.transaction_date >= start_date)
     if end_date is not None:
         base = base.where(Transaction.transaction_date <= end_date)
+    if min_amount is not None:
+        base = base.where(Transaction.amount >= min_amount)
+    if max_amount is not None:
+        base = base.where(Transaction.amount <= max_amount)
     if category_id is not None:
         base = base.where(Transaction.category_id == category_id)
     if account_id is not None:
@@ -190,13 +211,24 @@ async def list_transactions(
     if transaction_type is not None:
         base = base.where(Transaction.transaction_type == transaction_type)
     if search is not None and search.strip():
-        pattern = f"%{search.strip()}%"
-        base = base.outerjoin(Category, Transaction.category_id == Category.id).where(
-            or_(
-                Transaction.description.ilike(pattern),
-                Transaction.notes.ilike(pattern),
-                Category.name.ilike(pattern),
-            )
+        # Search is literal, not a SQL wildcard expression supplied by the user.
+        term = search.strip()
+        pattern = "%" + term.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+        criteria: list[ColumnElement[bool]] = [
+            Transaction.description.ilike(pattern, escape="!"),
+            Transaction.notes.ilike(pattern, escape="!"),
+            Category.name.ilike(pattern, escape="!"),
+            FinancialAccount.name.ilike(pattern, escape="!"),
+            FinancialAccount.provider.ilike(pattern, escape="!"),
+            sql_cast(Transaction.amount, String).ilike(pattern, escape="!"),
+        ]
+        # Numeric exact-match also works for differing renderings of decimal amounts.
+        if re.fullmatch(r"(?:[0-9]{1,12}(?:\.[0-9]{0,2})?|\.[0-9]{1,2})", term):
+            criteria.append(Transaction.amount == Decimal(term))
+        base = (
+            base.outerjoin(Category, Transaction.category_id == Category.id)
+            .outerjoin(FinancialAccount, Transaction.account_id == FinancialAccount.id)
+            .where(or_(*criteria))
         )
 
     # Count total (without pagination)
@@ -209,6 +241,7 @@ async def list_transactions(
         base.order_by(
             Transaction.transaction_date.desc(),
             Transaction.created_at.desc(),
+            Transaction.id.desc(),
         )
         .offset(offset)
         .limit(per_page)

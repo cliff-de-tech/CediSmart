@@ -272,7 +272,7 @@ const RootNavigator = () => {
 
   return (
     <NavigationContainer>
-      {isAuthenticated ? <AppNavigator /> : <AuthNavigator />}
+      {isAuthenticated ? <AppNavigator key={user?.id || 'signed-in'} /> : <AuthNavigator />}
       <AppLockOverlay
         visible={isLocked}
         onUnlock={handleUnlock}

@@ -9,6 +9,7 @@ not try to parse the literal string "summary" as a UUID.
 
 import uuid
 from datetime import date
+from decimal import Decimal
 from typing import Annotated
 
 import redis.asyncio as aioredis
@@ -91,10 +92,12 @@ async def list_transactions(
     account_id: uuid.UUID | None = Query(None),
     transaction_type: str | None = Query(None, pattern="^(income|expense|transfer)$"),
     search: str | None = Query(None, max_length=100),
+    min_amount: Decimal | None = Query(None, ge=0, max_digits=14, decimal_places=2),
+    max_amount: Decimal | None = Query(None, ge=0, max_digits=14, decimal_places=2),
 ) -> TransactionListResponse:
     """Return a paginated list of transactions ordered by date descending.
 
-    Supports filtering by date range, category, account, transaction type, and search text.
+    Supports filtering by date range, amount range, category, account, transaction type, and search text.
     Soft-deleted transactions are never returned.
     """
     transactions, total = await service.list_transactions(
@@ -108,6 +111,8 @@ async def list_transactions(
         account_id=account_id,
         transaction_type=transaction_type,
         search=search,
+        min_amount=min_amount,
+        max_amount=max_amount,
     )
     return TransactionListResponse(
         data=[TransactionResponse.model_validate(t) for t in transactions],
