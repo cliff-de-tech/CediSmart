@@ -1,3 +1,5 @@
+import { SETTINGS_SECTIONS, sectionScrollOffset, type SettingsSection } from '../../utils/settingsNavigation';
+import { useAccessibilityPreferences } from '../../providers/AccessibilityPreferences';
 import { loadMonthlyStatement, fetchTransactionPages } from '../../services/monthlyStatement';
 import { ActivityCenter } from '../../components/shared/ActivityCenter';
 import { usePrivacy } from '../../stores/privacyStore';
@@ -6,7 +8,7 @@ import { GlassSheetBackground } from '../../components/glass/GlassSheetBackgroun
 import { GlassSurface } from '../../components/glass/GlassSurface';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useGlassTabBarMetrics } from '../../components/glass/useGlassTabBarMetrics';
-import { View, Text, TouchableOpacity, ScrollView, Switch, Alert, TextInput, KeyboardAvoidingView, Platform, Modal, Image, ActivityIndicator, Dimensions, StyleSheet, Keyboard, TouchableWithoutFeedback } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView, Switch, Alert, TextInput, KeyboardAvoidingView, Platform, Modal, Image, ActivityIndicator, Dimensions, StyleSheet, Keyboard, TouchableWithoutFeedback, type LayoutChangeEvent } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -16,14 +18,7 @@ import * as WebBrowser from 'expo-web-browser';
 import { useAuthStore } from '../../stores/authStore';
 import { queueFor, useOfflineStore } from '../../stores/offlineStore';
 import { useThemeStore } from '../../stores/themeStore';
-import { User, Shield, Database, LogOut, Trash2, ChevronRight, Smartphone, Landmark, Award, Sun, SunMoon, Moon, Bell, ShieldCheck, Users, Plus, Wifi, WifiOff, RefreshCw, FileSpreadsheet, FileText, Info, X, Check, Bug, HelpCircle, MessageSquare, Headphones, Search, Mic, Sparkles, BookOpen, ExternalLink, PieChart } from 'lucide-react-native';
-import Animated, {
-  Extrapolation,
-  interpolate,
-  useAnimatedScrollHandler,
-  useAnimatedStyle,
-  useSharedValue,
-} from 'react-native-reanimated';
+import { User, Shield, Database, LogOut, Trash2, ChevronRight, Smartphone, Landmark, Award, Sun, SunMoon, Moon, Bell, ShieldCheck, Users, Plus, Wifi, WifiOff, RefreshCw, FileSpreadsheet, FileText, Info, X, Check, Bug, HelpCircle, MessageSquare, Headphones, Search, Mic, Sparkles, BookOpen, ExternalLink, PieChart, ArrowUp } from 'lucide-react-native';
 import { BottomSheetBackdrop, BottomSheetScrollView, BottomSheetTextInput } from '@gorhom/bottom-sheet';
 import BottomSheet from '../../components/shared/AppBottomSheet';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -117,6 +112,8 @@ const SettingItem = ({ icon: Icon, title, value, onPress, color, children, hideC
     <View>
       <TouchableOpacity 
         onPress={onPress}
+        accessible={!!onPress && !rightElement}
+        accessibilityRole={onPress && !rightElement ? "button" : undefined}
         disabled={!onPress}
         activeOpacity={0.7}
         style={{
@@ -135,17 +132,13 @@ const SettingItem = ({ icon: Icon, title, value, onPress, color, children, hideC
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text
-            className={`${isDark ? 'text-gray-400' : 'text-gray-500'} text-[10px] font-bold uppercase tracking-wider mb-1`}
-            numberOfLines={1}
+            className={`${isDark ? 'text-gray-300' : 'text-gray-600'} text-sm font-semibold mb-1`}
           >
             {title}
           </Text>
           {children || (
             <Text
               className={`${isDark ? 'text-dark-charcoal' : 'text-charcoal'} font-bold text-base`}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.85}
             >
               {value}
             </Text>
@@ -211,84 +204,27 @@ const SettingsScreen = ({ navigation, route }: any) => {
   const { uri, open: handleProfileAvatarPress } = useProfilePhoto(() => setIsViewingProfilePhoto(true));
   const userAvatarUri = uri || DEFAULT_AVATAR_URL;
 
-  // Apple-Style Search & 2-Stage Dynamic Scroll Choreography
+  // Keep the section index and search reachable at every text size. Measured
+  // offsets follow the real layout (including large fonts and profile cards).
+  const { reduceMotion } = useAccessibilityPreferences();
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('');
-  const settingsSearchInputRef = useRef<any>(null);
-  const settingsScrollRef = useRef<any>(null);
-  const scrollY = useSharedValue(0);
-  const SEARCH_COLLAPSE_DISTANCE = 50;
-
-  const scrollHandler = useAnimatedScrollHandler({
-    onScroll: (event) => {
-      scrollY.value = event.contentOffset.y;
-    },
-  });
-
-  const stickyHeaderAnimatedStyle = useAnimatedStyle(() => {
-    const opacity = interpolate(
-      scrollY.value,
-      [SEARCH_COLLAPSE_DISTANCE + 4, SEARCH_COLLAPSE_DISTANCE + 32],
-      [0, 1],
-      Extrapolation.CLAMP
-    );
-    return { opacity };
-  });
-
-  const largeTitleAnimatedStyle = useAnimatedStyle(() => {
-    const translateY = interpolate(
-      scrollY.value,
-      [0, SEARCH_COLLAPSE_DISTANCE],
-      [0, SEARCH_COLLAPSE_DISTANCE],
-      Extrapolation.CLAMP
-    );
-    const opacity = interpolate(
-      scrollY.value,
-      [SEARCH_COLLAPSE_DISTANCE + 2, SEARCH_COLLAPSE_DISTANCE + 28],
-      [1, 0],
-      Extrapolation.CLAMP
-    );
-    return {
-      transform: [{ translateY }],
-      opacity,
-      zIndex: 10,
-    };
-  });
-
-  const searchBarAnimatedStyle = useAnimatedStyle(() => {
-    const opacity = interpolate(
-      scrollY.value,
-      [0, 28],
-      [1, 0],
-      Extrapolation.CLAMP
-    );
-    const scaleY = interpolate(
-      scrollY.value,
-      [0, SEARCH_COLLAPSE_DISTANCE],
-      [1, 0.85],
-      Extrapolation.CLAMP
-    );
-    return {
-      opacity,
-      transform: [{ scaleY }],
-    };
-  });
-
-  const handleScrollEndDrag = useCallback((event: any) => {
-    const y = event?.nativeEvent?.contentOffset?.y ?? 0;
-    const vy = Math.abs(event?.nativeEvent?.velocity?.y ?? 0);
-    if (vy < 0.15 && y > 0 && y < SEARCH_COLLAPSE_DISTANCE) {
-      const targetY = y < SEARCH_COLLAPSE_DISTANCE / 2 ? 0 : SEARCH_COLLAPSE_DISTANCE;
-      settingsScrollRef.current?.scrollTo?.({ y: targetY, animated: true });
-    }
-  }, []);
-
-  const handleMomentumScrollEnd = useCallback((event: any) => {
-    const y = event?.nativeEvent?.contentOffset?.y ?? 0;
-    if (y > 0 && y < SEARCH_COLLAPSE_DISTANCE) {
-      const targetY = y < SEARCH_COLLAPSE_DISTANCE / 2 ? 0 : SEARCH_COLLAPSE_DISTANCE;
-      settingsScrollRef.current?.scrollTo?.({ y: targetY, animated: true });
-    }
-  }, []);
+  const settingsSearchInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const settingsScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const sectionOffsets = useRef<Partial<Record<SettingsSection, number>>>({});
+  const recordSection = (section: SettingsSection) => (event: LayoutChangeEvent) => {
+    sectionOffsets.current[section] = event.nativeEvent.layout.y;
+  };
+  const jumpToSection = (section: SettingsSection) => {
+    const y = sectionScrollOffset(sectionOffsets.current, section);
+    if (y === undefined) return;
+    Keyboard.dismiss();
+    settingsScrollRef.current?.scrollTo({ y, animated: !reduceMotion });
+  };
+  const backToSections = () => {
+    Keyboard.dismiss();
+    setSettingsSearchQuery('');
+    settingsScrollRef.current?.scrollTo({ y: 0, animated: !reduceMotion });
+  };
 
   const normalizedSearch = settingsSearchQuery.trim().toLowerCase();
   const matchesSearch = useCallback(
@@ -1656,7 +1592,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
   const handleBudgetThresholdChange = () => {
     Alert.alert(
       'Budget Warning Threshold',
-      'Trigger warning notifications when category spending reaches:',
+      'Default warning threshold for new budgets. Existing budgets keep their own alert percentage:',
       [
         { text: '50% of budget', onPress: () => saveBudgetThreshold(0.5) },
         { text: '75% of budget', onPress: () => saveBudgetThreshold(0.75) },
@@ -1684,66 +1620,29 @@ const SettingsScreen = ({ navigation, route }: any) => {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         className="flex-1"
       >
-        {/* Stage 2 Sticky Compact Top Navigation Bar */}
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            {
-              height: 30,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: 'transparent',
-            },
-            stickyHeaderAnimatedStyle,
-          ]}
-        >
-          <Text
-            style={{
-              color: isDark ? 'rgba(255, 255, 255, 0.85)' : 'rgba(17, 24, 39, 0.85)',
-              fontSize: 15,
-              fontWeight: '600',
-              letterSpacing: -0.2,
-            }}
-          >
-            Settings
-          </Text>
-        </Animated.View>
-
-        <Animated.ScrollView
+        <View style={{paddingHorizontal:24,paddingVertical:10,flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8,flexWrap:'wrap'}}>
+          <Text accessibilityRole="header" style={{color:isDark?'#eef9f0':'#142e25',fontSize:30,fontWeight:'800',flexShrink:1}}>Settings</Text>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Return to settings section shortcuts" onPress={backToSections}
+            style={{minHeight:44,minWidth:44,flexDirection:'row',alignItems:'center',gap:5,paddingHorizontal:8}}>
+            <ArrowUp size={18} color={isDark?'#a4f3b9':'#086143'}/>
+            <Text style={{color:isDark?'#a4f3b9':'#086143',fontSize:14,fontWeight:'700'}}>Sections</Text>
+          </TouchableOpacity>
+        </View>
+        <ScrollView
           ref={settingsScrollRef}
           className="flex-1 px-6"
           contentContainerStyle={{ paddingTop: 2, paddingBottom: tabBarClearance + 24 }}
           showsVerticalScrollIndicator={false}
-          onScroll={scrollHandler}
-          scrollEventThrottle={16}
-          onScrollEndDrag={handleScrollEndDrag}
-          onMomentumScrollEnd={handleMomentumScrollEnd}
           keyboardShouldPersistTaps="handled"
         >
-          {/* Stage 1 & 2 Dynamic Large "Settings" Title */}
-          <Animated.View style={largeTitleAnimatedStyle}>
-            <Text
-              style={{
-                color: isDark ? '#ffffff' : '#1c221e',
-                fontSize: 34,
-                fontWeight: '700',
-                letterSpacing: -0.6,
-                lineHeight: 40,
-                marginBottom: 10,
-              }}
-            >
-              Settings
-            </Text>
-          </Animated.View>
-
-          {/* Stage 1 Collapsible Apple-Style Search Bar */}
-          <Animated.View style={[{ marginBottom: 12 }, searchBarAnimatedStyle]}>
+          <View style={{ marginBottom: 12 }}>
             <TouchableOpacity
+              accessible={false}
               activeOpacity={1}
               onPress={() => settingsSearchInputRef.current?.focus()}
               style={{
-                height: 38,
-                borderRadius: 11,
+                minHeight: 48,
+                borderRadius: 14,
                 backgroundColor: isDark ? 'rgba(118, 118, 128, 0.24)' : 'rgba(118, 118, 128, 0.12)',
                 flexDirection: 'row',
                 alignItems: 'center',
@@ -1755,12 +1654,13 @@ const SettingsScreen = ({ navigation, route }: any) => {
                 ref={settingsSearchInputRef}
                 value={settingsSearchQuery}
                 onChangeText={setSettingsSearchQuery}
-                placeholder="Search"
+                accessibilityLabel="Search settings"
+                placeholder="Search settings"
                 placeholderTextColor={isDark ? '#8E8E93' : '#6B7280'}
                 returnKeyType="search"
                 style={{
                   flex: 1,
-                  width: '100%',
+                  minWidth: 0,
                   color: isDark ? '#ffffff' : '#111827',
                   fontSize: 16,
                   paddingVertical: 0,
@@ -1768,8 +1668,9 @@ const SettingsScreen = ({ navigation, route }: any) => {
               />
               {settingsSearchQuery.length > 0 ? (
                 <TouchableOpacity
+                  accessibilityRole="button" accessibilityLabel="Clear settings search"
                   onPress={() => setSettingsSearchQuery('')}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  hitSlop={{ top: 13, bottom: 13, left: 13, right: 13 }}
                   style={{
                     width: 18,
                     height: 18,
@@ -1784,6 +1685,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
                 </TouchableOpacity>
               ) : (
                 <TouchableOpacity
+                  accessibilityRole="button" accessibilityLabel="Open voice support"
                   onPress={() => {
                     Haptics.selectionAsync().catch(() => {});
                     setIsSupportModalVisible(true);
@@ -1795,12 +1697,22 @@ const SettingsScreen = ({ navigation, route }: any) => {
                 </TouchableOpacity>
               )}
             </TouchableOpacity>
-          </Animated.View>
+          </View>
+
+          {!normalizedSearch && <View style={{gap:8,marginBottom:20}}>
+            <Text accessibilityRole="header" style={{fontSize:14,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c'}}>Jump to a section</Text>
+            <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
+              {SETTINGS_SECTIONS.map(([id,label]) => <TouchableOpacity key={id} accessibilityRole="button" accessibilityLabel={`Jump to ${label}`} onPress={() => jumpToSection(id)}
+                style={{minHeight:44,justifyContent:'center',paddingHorizontal:12,paddingVertical:8,borderRadius:14,borderWidth:1,borderColor:isDark?'#496456':'#c4ded0',backgroundColor:isDark?'#173529':'#e9f5ed'}}>
+                <Text style={{fontSize:13,fontWeight:'700',color:isDark?'#a4f3b9':'#086143'}}>{label}</Text>
+              </TouchableOpacity>)}
+            </View>
+          </View>}
 
           {/* PROFILE Section Title + Apple-Style Profile Card */}
           {matchesSearch('profile', 'account', 'name', 'phone', 'ghana card', 'kyc', 'switch profile', 'avatar', 'membership', 'premium', 'pro', 'business', 'trial', 'subscription', 'upgrade', 'plan', 'billing', user?.full_name || '', user?.phone || '') && (
-            <View>
-              <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest mb-3 ml-1`}>Profile</Text>
+            <View onLayout={recordSection('profile')}>
+              <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Profile</Text>
               <SettingsGroup style={{ borderRadius: 20, marginBottom: 20 }}>
                 {/* Top Row: Main CediSmart Account / Profile Row */}
                 <TouchableOpacity
@@ -1972,8 +1884,8 @@ const SettingsScreen = ({ navigation, route }: any) => {
 
           {/* Tracked Financial Accounts Section */}
           {matchesSearch('tracked accounts', 'momo', 'mobile money', 'bank', 'cash', 'wallet', 'add account', 'manage', 'sms', 'auto-sync', 'sync') && (
-          <View className="mt-4">
-            <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest mb-3 ml-1`}>Tracked Accounts & MoMo</Text>
+          <View onLayout={recordSection('accounts')} className="mt-4">
+            <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Tracked Accounts & MoMo</Text>
             <SettingsGroup>
               <SettingItem 
                 icon={Landmark} 
@@ -1996,8 +1908,8 @@ const SettingsScreen = ({ navigation, route }: any) => {
 
           {/* Appearance Section */}
           {matchesSearch('appearance', 'dark', 'light', 'theme', 'device', 'system', 'mode') && (
-          <View className="mt-4">
-            <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest mb-3 ml-1`}>Appearance</Text>
+          <View onLayout={recordSection('appearance')} className="mt-4">
+            <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Appearance</Text>
             <SettingsGroup>
               <SettingItem 
                 icon={Sun} 
@@ -2111,8 +2023,8 @@ const SettingsScreen = ({ navigation, route }: any) => {
 
           {/* Security Section */}
           {matchesSearch('security', 'biometric', 'faceid', 'fingerprint', 'pin', 'password', 'auto-lock', 'lock') && (
-          <View className="mt-4">
-            <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest mb-3 ml-1`}>Security</Text>
+          <View onLayout={recordSection('security')} className="mt-4">
+            <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Security</Text>
             <SettingsGroup>
               <SettingItem 
                 icon={Shield} 
@@ -2123,7 +2035,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
                 rightElement={
                   isBiometricSupported ? (
                     <Switch 
-                      value={isBiometricEnabled} 
+                      accessibilityLabel="Biometric authentication" value={isBiometricEnabled}
                       onValueChange={handleBiometricToggle}
                       trackColor={{ false: theme === 'dark' ? '#374151' : '#D1D5DB', true: '#0d631b' }}
                     />
@@ -2149,8 +2061,8 @@ const SettingsScreen = ({ navigation, route }: any) => {
 
           {/* Notifications Section */}
           {matchesSearch('notifications', 'sms', 'alerts', 'reminders', 'budget', 'warning', 'threshold') && (
-          <View className="mt-4">
-            <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest mb-3 ml-1`}>Notifications</Text>
+          <View onLayout={recordSection('notifications')} className="mt-4">
+            <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Notifications</Text>
             <SettingsGroup>
               <SettingItem
                 icon={Bell}
@@ -2160,7 +2072,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
                 hideChevron
                 rightElement={
                   <Switch 
-                    value={smsAlerts} 
+                    accessibilityLabel="SMS alert reminders" value={smsAlerts}
                     onValueChange={handleSmsAlertsToggle}
                     trackColor={{ false: theme === 'dark' ? '#374151' : '#D1D5DB', true: '#0d631b' }}
                   />
@@ -2175,7 +2087,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
                 hideChevron
                 rightElement={
                   <Switch 
-                    value={budgetAlerts} 
+                    accessibilityLabel="Budget alert notifications" value={budgetAlerts}
                     onValueChange={handleBudgetAlertsToggle}
                     trackColor={{ false: theme === 'dark' ? '#374151' : '#D1D5DB', true: '#0d631b' }}
                   />
@@ -2185,7 +2097,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
               {budgetAlerts && (
                 <SettingItem 
                   icon={Bell} 
-                  title="Budget Warning Threshold" 
+                  title="Default Budget Warning Threshold"
                   value={`${Math.round(budgetThreshold * 100)}% limit`} 
                   onPress={handleBudgetThresholdChange}
                   isLast
@@ -2197,8 +2109,8 @@ const SettingsScreen = ({ navigation, route }: any) => {
 
           {/* Data Section */}
           {matchesSearch('data', 'storage', 'offline', 'queue', 'sync', 'export', 'csv', 'history', 'monthly', 'statement', 'pdf', 'app icon', 'icon', currentAppIcon) && (
-          <View className="mt-4">
-            <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest mb-3 ml-1`}>Data & Storage</Text>
+          <View onLayout={recordSection('data')} className="mt-4">
+            <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Data & Storage</Text>
             <SettingsGroup>
               <SettingItem 
                 icon={Database} 
@@ -2269,8 +2181,8 @@ const SettingsScreen = ({ navigation, route }: any) => {
 
           {/* Guides Section */}
           {matchesSearch('guides', 'guide', 'how to use', 'docs', 'documentation', 'tutorial', 'momo', 'sms', 'auto-logging', 'safe-to-spend', 'budgets', '50/30/20', 'gestures', 'swipe', 'voice', 'offline', 'profiles', 'business', 'kyc') && (
-          <View className="mt-4">
-            <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest mb-3 ml-1`}>Guides</Text>
+          <View onLayout={recordSection('guides')} className="mt-4">
+            <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Guides</Text>
             <SettingsGroup>
               <SettingItem
                 icon={Sparkles}
@@ -2317,8 +2229,8 @@ const SettingsScreen = ({ navigation, route }: any) => {
 
           {/* Support Section */}
           {matchesSearch('support', 'bug', 'report', 'ai', 'assistant', 'help', 'chat', 'feedback', 'review', 'suggest') && (
-          <View className="mt-4">
-            <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest mb-3 ml-1`}>Support</Text>
+          <View onLayout={recordSection('support')} className="mt-4">
+            <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Support</Text>
             <SettingsGroup>
               <SettingItem 
                 icon={Bug} 
@@ -2351,8 +2263,9 @@ const SettingsScreen = ({ navigation, route }: any) => {
           )}
 
           {/* App & System Updates Section */}
-          <View className="mt-6">
-            <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest mb-3 ml-1`}>App & System</Text>
+          {matchesSearch('app & system', 'app update', 'check for updates', 'download', 'install', 'version', 'release notes', 'what’s new', 'privacy', 'hide amounts') && (
+          <View onLayout={recordSection('updates')} className="mt-6">
+            <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>App & System</Text>
             <SettingsGroup>
               <SettingItem icon={Shield} title="Privacy mode" value="Hide amounts across CediSmart" onPress={togglePrivacy}
                 rightElement={<Switch accessibilityLabel="Privacy mode" value={hideBalances} onValueChange={togglePrivacy} />} />
@@ -2374,10 +2287,12 @@ const SettingsScreen = ({ navigation, route }: any) => {
             </SettingsGroup>
           </View>
 
+          )}
+
           {/* Danger Zone */}
           {matchesSearch('account actions', 'logout', 'sign out', 'delete account', 'remove', 'danger') && (
-          <View className="mt-8 mb-6">
-            <Text className={`text-xs font-bold ${isDark ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest mb-3 ml-1`}>Account Actions</Text>
+          <View onLayout={recordSection('actions')} className="mt-8 mb-6">
+            <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Account Actions</Text>
             <SettingsGroup>
               <TouchableOpacity 
                 onPress={handleLogout}
@@ -2439,7 +2354,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
               Version {appVersion}
             </Text>
           </View>
-        </Animated.ScrollView>
+        </ScrollView>
       </KeyboardAvoidingView>
 
       {/* Report a Bug Bottom Sheet */}
@@ -3319,7 +3234,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
                     </View>
                     <View className="flex-row items-center">
                       <Check size={12} color={isDark ? '#4ade80' : '#0A6E4A'} className="mr-2" />
-                      <Text className={`text-xs ${isDark ? 'text-gray-300' : 'text-gray-600'}`}>Share Ledger with 2 Attendants</Text>
+                      <Text className={`text-xs ${isDark ? 'text-gray-300' : 'text-gray-600'}`}>Share transaction records with 2 attendants</Text>
                     </View>
                   </View>
                 </View>
@@ -3943,18 +3858,18 @@ const SettingsScreen = ({ navigation, route }: any) => {
                 steps: [
                   {
                     badge: '1',
-                    heading: 'Safe-to-Spend Today',
-                    body: 'Calculated live on your Home Dashboard as (Total Monthly Budget − Spent So Far) ÷ Remaining Days in Month, giving you a clear daily target in GH₵.',
+                    heading: 'Planned daily allowance',
+                    body: 'Find this on the Budgets tab. It divides your remaining planned budget by the days left in the month. It is a spending target, not your available bank balance.',
                   },
                   {
                     badge: '2',
-                    heading: '50/30/20 AI Budget Generator',
-                    body: 'In the Budgets tab, use the AI generator to automatically split your monthly income across 50% Needs, 30% Wants, and 20% Savings & Debt.',
+                    heading: 'Create a category budget',
+                    body: 'In the Budgets tab, tap +, choose a spending category and enter its monthly limit and warning percentage.',
                   },
                   {
                     badge: '3',
                     heading: 'Proactive Threshold Alerts',
-                    body: 'Customize your warning threshold (50%–100% under Settings → Notifications) to get notified before you overspend any category.',
+                    body: 'Set a default under Settings → Notifications, or set an individual limit when creating a budget. Home shows warnings only for budgets nearing or reaching their limit.',
                   },
                 ],
               },

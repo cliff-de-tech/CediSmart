@@ -3,6 +3,7 @@ import { StyleSheet, Dimensions, View, LayoutChangeEvent } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   Easing,
+  ReduceMotion,
   Extrapolation,
   interpolate,
   runOnJS,
@@ -20,6 +21,7 @@ interface SwipeableTransactionCardProps {
   onPress: () => void;
   children: React.ReactNode;
   isDark?: boolean;
+  accessibilityLabel: string;
 }
 
 const ACTION_WIDTH = 84;
@@ -31,6 +33,7 @@ const FULL_SWIPE_THRESHOLD = SCREEN_WIDTH * 0.42;
 export const SwipeableTransactionCard: React.FC<SwipeableTransactionCardProps> = ({
   onDelete,
   onPress,
+  accessibilityLabel,
   children,
 }) => {
   const translateX = useSharedValue(0);
@@ -103,6 +106,7 @@ export const SwipeableTransactionCard: React.FC<SwipeableTransactionCardProps> =
             -SCREEN_WIDTH - 40,
             {
               duration: 175,
+              reduceMotion: ReduceMotion.System,
               easing: Easing.out(Easing.cubic),
             },
             (finished) => {
@@ -112,6 +116,7 @@ export const SwipeableTransactionCard: React.FC<SwipeableTransactionCardProps> =
                   0,
                   {
                     duration: 210,
+                    reduceMotion: ReduceMotion.System,
                     easing: Easing.out(Easing.cubic),
                   },
                   (collapsed) => {
@@ -131,6 +136,7 @@ export const SwipeableTransactionCard: React.FC<SwipeableTransactionCardProps> =
             stiffness: 340,
             mass: 0.65,
             overshootClamping: true,
+            reduceMotion: ReduceMotion.System,
           });
         }
       });
@@ -217,7 +223,7 @@ export const SwipeableTransactionCard: React.FC<SwipeableTransactionCardProps> =
     <Animated.View style={[styles.container, containerAnimatedStyle]}>
       {/* Apple System Red (#FF3B30) Full-Bleed Reveal Layer */}
       <Animated.View
-        pointerEvents="none"
+        pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden
         style={[styles.deleteBackground, deleteBackgroundStyle]}
       >
         <View style={styles.deleteIconZone}>
@@ -229,7 +235,12 @@ export const SwipeableTransactionCard: React.FC<SwipeableTransactionCardProps> =
 
       {/* Native 120fps Gesture-Driven Foreground Card */}
       <GestureDetector gesture={gesture}>
-        <Animated.View onLayout={handleLayout} style={cardAnimatedStyle}>
+        <Animated.View onLayout={handleLayout} style={cardAnimatedStyle}
+          accessible accessibilityRole="button" accessibilityLabel={accessibilityLabel}
+          accessibilityHint="Opens transaction details, including edit and delete options"
+          accessibilityActions={[{ name: 'activate', label: 'Open transaction details' }]}
+          onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'activate') onPress(); }}
+          onAccessibilityTap={onPress}>
           {children}
         </Animated.View>
       </GestureDetector>

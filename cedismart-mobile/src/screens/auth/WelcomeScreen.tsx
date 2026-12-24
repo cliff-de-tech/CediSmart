@@ -257,7 +257,7 @@ const WelcomeScreen = ({ navigation }: any) => {
                   </View>
                   <View className="flex-1">
                     <Text className={`font-headline font-bold text-sm ${isDark ? 'text-gray-100' : 'text-gray-800'}`}>
-                      Unlimited Ledgers & Vaults
+                      Unlimited tracked accounts and budgets
                     </Text>
                     <Text className={`font-body text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'} mt-0.5`}>
                       Link unlimited bank/MoMo wallets and manage custom vaults.

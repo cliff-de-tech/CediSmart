@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, Pressable, Platform, StyleSheet } from 'react-native';
+import { View, Text, Pressable, Platform, StyleSheet, useWindowDimensions } from 'react-native';
 import { Delete, Fingerprint, ScanFace } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import Animated, {
@@ -86,6 +86,7 @@ const PINKey: React.FC<PINKeyProps> = ({
         onPressOut={handlePressOut}
         disabled={disabled}
         accessibilityRole="button"
+        accessibilityState={{ disabled }}
         accessibilityLabel={accessibilityLabel}
         hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
         style={styles.keyCircle}
@@ -127,6 +128,7 @@ const PINPad: React.FC<PINPadProps> = ({
 }) => {
   const isDark = useThemeStore((state) => state.theme) === 'dark';
 
+  const { fontScale } = useWindowDimensions();
   const rows = [
     [
       { digit: '1', letters: '' },
@@ -203,9 +205,9 @@ const PINPad: React.FC<PINPadProps> = ({
                   >
                     {key.digit}
                   </Text>
-                  {key.letters ? (
+                  {key.letters && fontScale < 1.3 ? (
                     <Text
-                      className={`text-[8px] font-bold ${
+                      className={`text-[11px] font-bold ${
                         isDark ? 'text-dark-on-surface-variant' : 'text-on-surface-variant'
                       } uppercase tracking-widest`}
                     >

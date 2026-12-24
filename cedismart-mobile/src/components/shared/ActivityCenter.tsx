@@ -9,9 +9,13 @@ import { useWalletStatus } from '../../services/walletSync';
 import { queueFor, useOfflineStore } from '../../stores/offlineStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useThemeStore } from '../../stores/themeStore';
+import type { BudgetWarning } from '../../utils/budgetPresentation';
 import { appVersion, checkForUpdates } from '../../services/appUpdates';
 
 const changes = [
+  ['A cleaner Home', 'Home only shows a budget warning when spending approaches a limit. All budgets and the planned daily allowance now live in Budgets.'],
+  ['Reports that explain your spending', 'Start with a monthly takeaway and readable expense categories, then explore trends and export your statement.'],
+  ['Easier navigation and readability', 'Jump directly to Settings sections, recognize categories by distinct icons, and use larger touch targets and adaptable text.'],
   ['Pause and resume Android updates', 'Pause a download from the progress card or Settings, then continue without starting over. Interrupted downloads recover their saved progress when you reconnect or reopen CediSmart.'],
   ['One clear update action', 'Download, pause, resume, restart or install from the update card. A completed download stays saved if you leave the app or cancel Android installation.'],
   ['Faster APK verification', 'Android verifies the SHA-256 checksum and signing certificate directly. Completed downloads interrupted before verification can be recovered, and you only redownload if you choose to.'],
@@ -25,21 +29,19 @@ const changes = [
 
 type Props = {
   transactions?: { id:string; transaction_type:string; amount:string; transaction_date:string; category?:{name:string} }[];
-  budgets?: {id:string; percentage_used:number; category?:{name:string}}[];
+  budgetAlerts?: BudgetWarning[];
   releaseOnly?: boolean;
 };
 
-export function ActivityCenter({ transactions = [], budgets = [], releaseOnly }: Props) {
+export function ActivityCenter({ transactions = [], budgetAlerts = [], releaseOnly }: Props) {
   const owner = useAuthStore(s => s.user?.id);
   const dark = useThemeStore(s => s.theme === 'dark');
-  const { formatGHS } = usePrivacy();
+  const { formatGHS, hidden: hideBalances } = usePrivacy();
   const offline = useOfflineStore(s => queueFor(s, owner).length);
   const { pendingAlerts, message } = useWalletStatus();
   const { isUpdatePending } = Updates.useUpdates();
   const [page, setPage] = useState<'alerts'|'changes'|null>(null);
   const [seen, setSeen] = useState<string[]>([]);
-  const [threshold, setThreshold] = useState(0.8);
-  const [enabled, setEnabled] = useState(true);
   const storage = 'activity-seen-' + owner;
   const release = 'release-' + (Updates.updateId || appVersion);
   const ink = dark ? '#edfff7' : '#10372c';
@@ -49,12 +51,10 @@ export function ActivityCenter({ transactions = [], budgets = [], releaseOnly }:
   useEffect(() => {
     if (!owner) return;
     let current = true;
-    void AsyncStorage.multiGet([storage,'budget_alert_threshold_'+owner,'budget_alerts_enabled_'+owner])
-      .then(([[,ids],[,limit],[,on]]) => {
+    void AsyncStorage.getItem(storage)
+      .then(ids => {
         if (!current) return;
         setSeen(JSON.parse(ids || '[]'));
-        setThreshold(Number(limit) || 0.8);
-        setEnabled(on !== 'false');
       }).catch(() => {});
     return () => { current = false; };
   }, [owner, page, storage]);
@@ -66,9 +66,9 @@ export function ActivityCenter({ transactions = [], budgets = [], releaseOnly }:
   if (isUpdatePending) entries.unshift({ id:'update-'+release, title:'Update ready',body:'Restart to apply the download.',open:()=>void checkForUpdates(true) });
   if (pendingAlerts.length || offline) entries.push({id:'pending-'+pendingAlerts.length+'-'+offline,title:'Waiting to sync',body:`${pendingAlerts.length} wallet alerts · ${offline} manual entries`});
   if (message) entries.push({id:'wallet-'+message,title:'Wallet sync',body:message});
-  for (const b of budgets) {
-    const pct = Math.round(Number(b.percentage_used));
-    if (enabled && pct >= threshold * 100) entries.push({ id: 'budget-'+b.id+'-'+pct, title:b.category?.name || 'Budget warning', body:pct+'% of this month’s limit used.' });
+  for (const b of budgetAlerts) {
+    const pct = Math.round(b.percent);
+    entries.push({ id: 'budget-'+b.id+'-'+pct, title:b.name, body: hideBalances ? (b.over ? 'Budget limit reached.' : 'Approaching budget limit.') : pct+'% of this month’s limit used.' });
   }
   if (!transactions.some(t=>t.transaction_date===today)) entries.push({ id:today, title:'Daily reminder',body:'Review today’s spending and record any cash payments.' });
   for (const t of transactions) entries.push({id:t.id,title:t.category?.name || 'Transaction',body:`${t.transaction_date} · ${t.transaction_type} · ${formatGHS(t.amount)}`});

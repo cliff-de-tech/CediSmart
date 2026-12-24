@@ -1,8 +1,13 @@
+import { CategoryIcon } from '../../components/shared/CategoryIcon';
+import { categoryTint } from '../../utils/categoryPresentation';
+import { plannedDailyAllowance } from '../../utils/budgetPresentation';
+import { amountError } from '../../utils/transactionForm';
 import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useRef, useMemo, useCallback, useEffect } from 'react';
 import { GlassSheetBackground } from '../../components/glass/GlassSheetBackground';
 import { GlassButton } from '../../components/glass/GlassButton';
 import { GlassSurface } from '../../components/glass/GlassSurface';
+import { useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useGlassTabBarMetrics } from '../../components/glass/useGlassTabBarMetrics';
 import { View, Text, TouchableOpacity, FlatList, ActivityIndicator, Alert, TextInput, RefreshControl, StyleSheet, Platform } from 'react-native';
@@ -10,7 +15,7 @@ import * as Haptics from 'expo-haptics';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { BottomSheetBackdrop, BottomSheetScrollView } from '@gorhom/bottom-sheet';
 import BottomSheet from '../../components/shared/AppBottomSheet';
-import { PieChart, Plus, ChevronDown, Tag, Trash2, Headphones } from 'lucide-react-native';
+import { PieChart, Plus, ChevronDown, Trash2, Headphones } from 'lucide-react-native';
 import { useThemeStore } from '../../stores/themeStore';
 import apiClient, { profileGet, profileDelete, profilePost } from '../../api/client';
 import { FinancialDataNotice } from '../../components/shared/FinancialDataNotice';
@@ -61,19 +66,17 @@ const BudgetsScreen = () => {
   const [isSupportModalVisible, setIsSupportModalVisible] = useState(false);
   const [startFreshSupport, setStartFreshSupport] = useState(false);
 
-  // Load user's default budget alert threshold on mount
-  useEffect(() => {
-    if (user?.id) {
-      AsyncStorage.getItem(`budget_alert_threshold_${user.id}`).then((val) => {
-        if (val) {
-          const numericVal = parseFloat(val);
-          const percentVal = Math.round(numericVal * 100);
-          setDefaultThreshold(percentVal);
-          setAlertAt(percentVal.toString());
-        }
-      });
-    }
-  }, [user?.id]);
+  // Read the default each time Budgets regains focus, not just on mount.
+  // A draft in progress is not overwritten by a Settings preference change.
+  useFocusEffect(useCallback(() => {
+    let current = true;
+    setDefaultThreshold(80);
+    if (user?.id) void AsyncStorage.getItem(`budget_alert_threshold_${user.id}`).then(val => {
+      const percent = Math.round(Number(val || '0.8') * 100);
+      if (current && Number.isFinite(percent) && percent >= 50 && percent <= 100) setDefaultThreshold(percent);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [user?.id]));
 
   // 1. Fetch current month's budgets
   const { data: budgets, isLoading, isError, isFetching, dataUpdatedAt, refetch } = useQuery<Budget[]>({
@@ -85,6 +88,7 @@ const BudgetsScreen = () => {
     enabled: !!user?.id
   });
 
+  useFocusEffect(useCallback(() => { if (user?.id) void refetch(); }, [user?.id, refetch]));
   const budgetsState = financialDataState(budgets, isLoading, isError, dataUpdatedAt);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -99,13 +103,8 @@ const BudgetsScreen = () => {
     }
   }, [refetch]);
 
-  const totals = useMemo(() => {
-    if (!budgets) return { budgeted: 0, spent: 0 };
-    return budgets.reduce((acc, curr) => ({
-      budgeted: acc.budgeted + parseFloat(curr.budgeted_amount),
-      spent: acc.spent + parseFloat(curr.spent_amount),
-    }), { budgeted: 0, spent: 0 });
-  }, [budgets]);
+  const allowance = useMemo(() => plannedDailyAllowance(budgets), [budgets]);
+  const totalPercent = allowance ? allowance.spent / allowance.budgeted * 100 : 0;
 
   const upsertMutation = useMutation({
     mutationFn: (newBudget: any) => profilePost(user?.id, '/budgets/', newBudget),
@@ -131,14 +130,18 @@ const BudgetsScreen = () => {
   });
 
   const handleSave = () => {
-    if (!categoryId || !amount) {
-      Alert.alert('Missing Info', 'Please select a category and enter an amount.');
+    if (!categoryId || amountError(amount)) {
+      Alert.alert('Check budget', 'Select a category and enter a valid positive budget amount.');
+      return;
+    }
+    if (!/^\d{1,3}$/.test(alertAt) || Number(alertAt) < 1 || Number(alertAt) > 100) {
+      Alert.alert('Check alert percentage', 'Enter a whole number from 1 to 100.');
       return;
     }
     upsertMutation.mutate({
       category_id: categoryId,
       amount: parseFloat(amount),
-      alert_at_percent: parseInt(alertAt) || 80
+      alert_at_percent: Number(alertAt)
     });
   };
 
@@ -158,8 +161,8 @@ const BudgetsScreen = () => {
   return (
     <SafeAreaView edges={['top', 'left', 'right']} className={`flex-1 ${isDark ? 'bg-dark-background' : 'bg-background'}`}>
       <CoinBackground />
-      <View className="flex-1 px-6 py-8">
-        <View className="flex-row justify-between items-start mb-8">
+      <View className="flex-1 px-6 pt-5">
+        <View className="flex-row justify-between items-start mb-4">
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text className={`text-3xl font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'} mb-2`}>My Budgets</Text>
             <Text className={`${isDark ? 'text-gray-400' : 'text-gray-500'}`}>Control your monthly spending</Text>
@@ -199,38 +202,6 @@ const BudgetsScreen = () => {
         </View>
 
         <FinancialDataNotice state={budgetsState} label="monthly budgets" dark={isDark} retrying={isFetching} onRetry={() => void refetch()} />
-        {/* Summary Card */}
-        {hasFinancialSnapshot(budgetsState) && <GlassSurface tint="emerald" elevated radius={28} style={{ marginBottom: 32 }}>
-          <View className="relative overflow-hidden p-6">
-            <View className="absolute top-0 right-0 opacity-10 translate-x-4 -translate-y-4">
-              <PieChart size={150} color={isDark ? '#4ade80' : '#0d631b'} strokeWidth={1} />
-            </View>
-            <View className="relative z-10">
-              <View className="flex-row justify-between items-center mb-4">
-                <Text className={`${isDark ? 'text-white/70' : 'text-charcoal/70'} text-[10px] font-bold uppercase tracking-widest`}>Monthly Progress</Text>
-                <Text className={`${isDark ? 'text-white' : 'text-charcoal'} font-extrabold text-sm`}>
-                  {totals.budgeted > 0 ? Math.round((totals.spent / totals.budgeted) * 100) : 0}%
-                </Text>
-              </View>
-              <View className={`h-3 w-full ${isDark ? 'bg-white/15' : 'bg-black/10'} rounded-full overflow-hidden mb-4`}>
-                <View 
-                  className="h-full bg-success rounded-full" 
-                  style={{ width: `${Math.min(100, totals.budgeted > 0 ? (totals.spent / totals.budgeted) * 100 : 0)}%` }} 
-                />
-              </View>
-              <View className="flex-row justify-between">
-                <View>
-                  <Text className={`${isDark ? 'text-white/60' : 'text-charcoal/60'} text-[9px] font-bold uppercase tracking-widest mb-1`}>Spent</Text>
-                  <Text className={`${isDark ? 'text-white' : 'text-charcoal'} font-bold text-base`}>{formatGHS(totals.spent)}</Text>
-                </View>
-                <View className="items-end">
-                  <Text className={`${isDark ? 'text-white/60' : 'text-charcoal/60'} text-[9px] font-bold uppercase tracking-widest mb-1`}>Budgeted</Text>
-                  <Text className={`${isDark ? 'text-white' : 'text-charcoal'} font-bold text-base`}>{formatGHS(totals.budgeted)}</Text>
-                </View>
-              </View>
-            </View>
-          </View>
-        </GlassSurface>}
 
         {!hasFinancialSnapshot(budgetsState) ? null : (
           <FlatList
@@ -242,6 +213,26 @@ const BudgetsScreen = () => {
                 colors={['#0A6E4A']}
               />
             }
+            ListHeaderComponent={allowance ? (
+              <GlassSurface tint="emerald" elevated radius={28} style={{ marginBottom: 18 }}>
+                <View style={{ padding: 20, gap: 10 }}>
+                  <Text accessibilityRole="header" style={{ fontSize: 18, fontWeight: '700', color: isDark ? '#f1faf5' : '#163c2b' }}>Monthly budget</Text>
+                  <Text style={{ fontSize: 23, fontWeight: '800', color: isDark ? '#f1faf5' : '#163c2b' }}>{formatGHS(allowance.remaining)} remaining</Text>
+                  <Text style={{ fontSize: 14, color: isDark ? '#c6ddd0' : '#3b5d49' }}>{formatGHS(allowance.spent)} spent of {formatGHS(allowance.budgeted)}</Text>
+                  {!hideBalances && <View accessible accessibilityRole="progressbar" accessibilityLabel="Monthly budget used"
+                    accessibilityValue={{ min: 0, max: 100, now: Math.min(100, Math.round(totalPercent)), text: `${Math.round(totalPercent)}% used` }}
+                    style={{ height: 9, borderRadius: 8, overflow: 'hidden', backgroundColor: isDark ? '#365249' : '#d4e8da' }}>
+                    <View style={{ height: '100%', width: `${Math.min(100, Math.max(0, totalPercent))}%`, backgroundColor: getProgressColor(totalPercent, defaultThreshold) }} />
+                  </View>}
+                  {!hideBalances && <Text style={{ fontSize: 13, fontWeight: '600', color: isDark ? '#c6ddd0' : '#3b5d49' }}>{Math.round(totalPercent)}% used</Text>}
+                  {budgetsState === 'ready' && <View style={{borderTopWidth:1,borderTopColor:isDark?'#426253':'#bcd9c7',paddingTop:12,gap:4}}>
+                    <Text style={{fontSize:14,fontWeight:'700',color:isDark?'#a4f3b9':'#086143'}}>Planned daily allowance</Text>
+                    <Text style={{fontSize:20,fontWeight:'800',color:isDark?'#f1faf5':'#163c2b'}}>{formatGHS(allowance.perDay)} per day</Text>
+                    <Text style={{fontSize:13,color:isDark?'#c6ddd0':'#3b5d49'}}>Based on remaining budgets over {allowance.daysLeft} {allowance.daysLeft === 1 ? 'day' : 'days'}, not your available cash balance.</Text>
+                  </View>}
+                </View>
+              </GlassSurface>
+            ) : undefined}
             data={budgets}
             keyExtractor={(item) => item.id}
             showsVerticalScrollIndicator={false}
@@ -260,18 +251,20 @@ const BudgetsScreen = () => {
                     <View className="flex-row items-center flex-1">
                       <View 
                         className="w-10 h-10 rounded-full items-center justify-center mr-3"
-                        style={{ backgroundColor: item.category.color ? `${item.category.color}20` : (theme === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)') }}
+                        style={{ backgroundColor: categoryTint(item.category.color, isDark) }}
                       >
-                        <Tag size={18} color={item.category.color || (theme === 'dark' ? '#b2b6b1' : '#9CA3AF')} />
+                        <CategoryIcon name={item.category.name} icon={item.category.icon} dark={isDark} />
                       </View>
                       <View className="flex-1">
                         <Text className={`font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'} text-base`}>{item.category.name}</Text>
                         <Text className={`${isDark ? 'text-gray-400' : 'text-gray-500'} text-xs`}>
-                          {formatGHS(item.remaining_amount)} remaining
+                          {item.is_over_budget ? `${formatGHS(Math.max(0, Number(item.spent_amount) - Number(item.budgeted_amount)))} over limit` : `${formatGHS(item.remaining_amount)} remaining`}
                         </Text>
                       </View>
                     </View>
-                    <TouchableOpacity 
+                    <TouchableOpacity
+                      accessibilityRole="button" accessibilityLabel={`Remove ${item.category.name} budget`}
+                      style={{ minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' }}
                       onPress={() => {
                         Alert.alert(
                           'Remove Budget?',
@@ -292,20 +285,20 @@ const BudgetsScreen = () => {
                     <Text className={`${isDark ? 'text-dark-charcoal' : 'text-charcoal'} font-bold text-sm`}>
                       {formatGHS(item.spent_amount)} <Text className={`${isDark ? 'text-gray-400' : 'text-gray-500'} font-normal`}>of {formatGHS(item.budgeted_amount)}</Text>
                     </Text>
-                    <Text className="font-bold text-xs" style={{ color: getProgressColor(item.percentage_used, item.alert_at_percent) }}>
-                      {Math.round(item.percentage_used)}%
-                    </Text>
+                    {!hideBalances && <Text className="font-bold text-sm" style={{ color: isDark ? '#f1faf5' : '#163c2b' }}>
+                      {Math.round(item.percentage_used)}% used
+                    </Text>}
                   </View>
 
-                  <View className={`h-2 w-full ${isDark ? 'bg-white/10' : 'bg-black/10'} rounded-full overflow-hidden`}>
+                  {!hideBalances && <View accessible accessibilityRole="progressbar" accessibilityLabel={`${item.category.name} budget used`} accessibilityValue={{ min: 0, max: 100, now: Math.min(100, Math.max(0, Math.round(item.percentage_used))), text: `${Math.round(item.percentage_used)}% used` }} className={`h-2 w-full ${isDark ? 'bg-white/10' : 'bg-black/10'} rounded-full overflow-hidden`}>
                     <View 
                       className="h-full rounded-full" 
                       style={{ 
-                        width: `${Math.min(100, item.percentage_used)}%`,
+                        width: `${Math.max(0, Math.min(100, item.percentage_used))}%`,
                         backgroundColor: getProgressColor(item.percentage_used, item.alert_at_percent)
                       }} 
                     />
-                  </View>
+                  </View>}
                 </View>
               </View>
             )}
@@ -313,7 +306,7 @@ const BudgetsScreen = () => {
               <GlassSurface radius={26} style={{ marginTop: 12 }}>
                 <View className="items-center justify-center py-12 px-6">
                   <PieChart size={48} color={theme === 'dark' ? '#4ade80' : '#0d631b'} className="mb-4" />
-                  <Text className={`${isDark ? 'text-gray-300' : 'text-gray-600'} text-center`}>No budgets set for this month.{"\n"}Set a limit to start saving!</Text>
+                  <Text className={`${isDark ? 'text-gray-300' : 'text-gray-600'} text-center`}>No budgets set for this month.{"\n"}Set a limit to guide your spending.</Text>
                 </View>
               </GlassSurface>
             }
@@ -325,7 +318,10 @@ const BudgetsScreen = () => {
       {/* FAB */}
       <GlassButton
         accessibilityLabel="Create budget"
-        onPress={() => bottomSheetRef.current?.snapToIndex(0)}
+        onPress={() => {
+          if (!categoryId && !amount) setAlertAt(String(defaultThreshold));
+          bottomSheetRef.current?.snapToIndex(0);
+        }}
         size={60} elevated
         style={{ position: 'absolute', bottom: tabBarClearance, right: 24, zIndex: 50 }}
       >

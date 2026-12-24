@@ -1,3 +1,7 @@
+import { CategoryIcon } from '../../components/shared/CategoryIcon';
+import { categoryTint } from '../../utils/categoryPresentation';
+import { adjacentMonth, monthlyTakeaway, reportNumber, topExpenseCategories, type ReportCategory, type ReportSummary } from '../../utils/reportPresentation';
+import { useAccessibilityPreferences } from '../../providers/AccessibilityPreferences';
 import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useMemo, useCallback } from 'react';
 import { GlassSurface } from '../../components/glass/GlassSurface';
@@ -5,8 +9,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useGlassTabBarMetrics } from '../../components/glass/useGlassTabBarMetrics';
 import { View, Text, TouchableOpacity, ScrollView, ActivityIndicator, Alert, RefreshControl, useWindowDimensions } from 'react-native';
 import { useQuery } from '@tanstack/react-query';
-import { BarChart, LineChart } from "react-native-gifted-charts";
-import { ChevronLeft, ChevronRight, PieChart as PieIcon, TrendingUp, ArrowDownCircle, ArrowUpCircle, FileText } from 'lucide-react-native';
+import { LineChart } from "react-native-gifted-charts";
+import { ChevronLeft, ChevronRight, PieChart as PieIcon, TrendingUp, FileText } from 'lucide-react-native';
 import { useThemeStore } from '../../stores/themeStore';
 import { useAuthStore } from '../../stores/authStore';
 import { profileGet } from '../../api/client';
@@ -18,13 +22,14 @@ import { generateAndSharePdfStatement } from '../../utils/statementGenerator';
 import * as Haptics from 'expo-haptics';
 
 const ReportsScreen = () => {
-  const { width: screenWidth } = useWindowDimensions();
+  const { width: screenWidth, fontScale } = useWindowDimensions();
+  const { reduceMotion } = useAccessibilityPreferences();
   const { clearance: tabBarClearance } = useGlassTabBarMetrics();
   const theme = useThemeStore((state) => state.theme);
   const isDark = theme === 'dark';
   const { hidden: hideBalances, formatGHS } = usePrivacy();
   const user = useAuthStore((state) => state.user);
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const [currentDate, setCurrentDate] = useState(() => adjacentMonth(new Date(), 0));
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth() + 1;
 
@@ -79,9 +84,7 @@ const ReportsScreen = () => {
   }, [refetchSummary, refetchCategory, refetchTrend]);
 
   const changeMonth = (offset: number) => {
-    const nextDate = new Date(currentDate);
-    nextDate.setMonth(currentDate.getMonth() + offset);
-    setCurrentDate(nextDate);
+    setCurrentDate(date => adjacentMonth(date, offset));
   };
 
   const monthName = currentDate.toLocaleString('default', { month: 'long' });
@@ -105,290 +108,143 @@ const ReportsScreen = () => {
     }
   };
 
-  // Prepare Bar Chart Data (Categories)
-  const barData = useMemo(() => {
-    if (!categoryData?.categories) return [];
-    return categoryData.categories.slice(0, 5).map((cat: any) => ({
-      value: parseFloat(cat.amount),
-      label: cat.name,
-      frontColor: cat.color || '#0A6E4A',
-    }));
-  }, [categoryData]);
-
-  // Prepare Trend Data (Line Chart)
-  const lineData = useMemo(() => {
-    if (!trendData?.months) return [];
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return trendData.months.map((m: any) => {
-      const monthIdx = parseInt(m.month) - 1;
-      const monthLabel = monthIdx >= 0 && monthIdx < 12 ? monthNames[monthIdx] : m.month.toString();
-      return {
-        value: parseFloat(m.expense),
-        label: monthLabel,
-        dataPointText: formatGHS(m.expense),
-      };
-    });
-  }, [trendData, formatGHS]);
-
-  // Calculate exact inner plot width so grid lines & x-axis labels stay strictly inside the GlassSurface card
-  // Outer padding: 24*2 = 48, Card padding: 20*2 = 40, Y-axis label width: 38
-  const chartPlotWidth = Math.max(180, screenWidth - 48 - 40 - 42);
-  const lineInitialSpacing = 18;
-  const lineEndSpacing = 18;
-  const lineSpacing = useMemo(() => {
-    const segments = Math.max(1, lineData.length - 1);
-    return Math.max(28, Math.floor((chartPlotWidth - lineInitialSpacing - lineEndSpacing) / segments));
-  }, [chartPlotWidth, lineData.length]);
-
-  const barSpacing = useMemo(() => {
-    const count = Math.max(1, barData.length);
-    return Math.max(16, Math.floor((chartPlotWidth - 28 - count * 22) / count));
-  }, [chartPlotWidth, barData.length]);
-
-  const KPICard = ({ title, amount, icon: Icon, color, textColor }: any) => (
-    <GlassSurface radius={24} style={{ flex: 1, minWidth: 0 }}>
-      <View style={{ padding: 14 }}>
-        <View 
-          className="w-8 h-8 rounded-full items-center justify-center mb-2"
-          style={{ backgroundColor: `${color}20` }}
-        >
-          <Icon size={16} color={color} />
-        </View>
-        <Text
-          className={`${isDark ? 'text-gray-400' : 'text-gray-500'} text-[10px] font-bold uppercase tracking-wider mb-1`}
-          numberOfLines={1}
-        >
-          {title}
-        </Text>
-        <Text
-          className={`font-bold text-sm ${textColor}`}
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.75}
-        >
-          {formatGHS(amount)}
-        </Text>
-      </View>
-    </GlassSurface>
-  );
-
-  const reportStates = [
-    financialDataState(summary, isSummaryLoading, summaryError, summaryUpdatedAt),
-    financialDataState(categoryData, isCategoryLoading, categoryError, categoryUpdatedAt),
-    financialDataState(trendData, isTrendLoading, trendError, trendUpdatedAt),
-  ];
-  const reportState = reportStates.includes('unavailable') ? 'unavailable' : reportStates.includes('loading') ? 'loading' :
-    reportStates.includes('stale') ? 'stale' : 'ready';
-  const reportFetching = summaryFetching || categoryFetching || trendFetching;
+  const summaryState = financialDataState(summary, isSummaryLoading, summaryError, summaryUpdatedAt);
+  const categoryState = financialDataState(categoryData, isCategoryLoading, categoryError, categoryUpdatedAt);
+  const trendState = financialDataState(trendData, isTrendLoading, trendError, trendUpdatedAt);
+  const categories = useMemo(() => topExpenseCategories(categoryData?.categories as ReportCategory[] | undefined), [categoryData]);
+  const [showAllCategories, setShowAllCategories] = useState(false);
+  const visibleCategories = showAllCategories ? categories : categories.slice(0, 5);
+  const selectedMonth = `${monthName} ${year}`;
+  const takeaway = hasFinancialSnapshot(summaryState)
+    ? monthlyTakeaway(summary as ReportSummary | undefined, selectedMonth, formatGHS, hideBalances) : undefined;
+  const ink = isDark ? '#eef9f0' : '#142e25';
+  const muted = isDark ? '#bdcfc5' : '#425c4c';
+  const accent = isDark ? '#a4f3b9' : '#086143';
+  const compact = screenWidth < 360 || fontScale >= 1.3;
+  const chartPlotWidth = Math.max(140, screenWidth - 48 - 40 - 42);
+  const trendMonths = useMemo<{ value:number;label:string;year:number;month:number }[]>(() => (Array.isArray(trendData?.months) ? trendData.months as {year:number;month:number;expense:string}[] : [])
+    .flatMap((m: {year: number; month: number; expense: string}) => {
+      const value = reportNumber(m.expense);
+      if (value === undefined || value < 0 || !Number.isInteger(m.month) || m.month < 1 || m.month > 12) return [];
+      return [{ value, label: new Date(m.year, m.month - 1, 1).toLocaleString('default', { month: 'short' }), year: m.year, month: m.month }];
+    }), [trendData]);
+  const chartSpacing = Math.floor((chartPlotWidth - 36) / Math.max(1, trendMonths.length - 1));
+  const canShowChart = !hideBalances && !compact && trendMonths.length > 1 && chartSpacing >= 26;
+  const money = (value: unknown) => reportNumber(value) === undefined ? '—' : formatGHS(value as string);
+  const net = reportNumber(summary?.net);
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} className={`flex-1 ${isDark ? 'bg-dark-background' : 'bg-background'}`}>
       <CoinBackground />
-      {/* Header with Month Selector & PDF Export */}
-      <View
-        className="px-6 pt-4 pb-4 flex-row flex-wrap justify-between items-center"
-        style={{ gap: 12 }}
-      >
-        <View className="flex-row items-center gap-2.5">
-          <Text className={`text-3xl font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'}`}>Reports</Text>
-          <TouchableOpacity
-            onPress={handleDownloadPdfStatement}
-            disabled={isDownloadingPdf || reportState !== 'ready'}
-            className={`px-3 py-1.5 rounded-full border flex-row items-center ${isDark ? 'bg-emerald-950/60 border-emerald-500/30' : 'bg-emerald-50 border-emerald-200'}`}
-          >
-            {isDownloadingPdf ? (
-              <ActivityIndicator size="small" color="#10b981" />
-            ) : (
-              <>
-                <FileText size={13} color="#10b981" />
-                <Text className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 ml-1">PDF</Text>
-              </>
-            )}
+      <ScrollView className="flex-1" contentContainerStyle={{ padding: 24, paddingBottom: tabBarClearance + 24, gap: 16 }}
+        showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accent} colors={['#0A6E4A']} />}>
+        <Text accessibilityRole="header" style={{fontSize:30,fontWeight:'800',color:ink}}>Reports</Text>
+        <GlassSurface radius={22} style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:4}}>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Previous month" onPress={() => { setShowAllCategories(false); changeMonth(-1); }}
+            style={{ minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center' }}>
+            <ChevronLeft size={23} color={ink} />
           </TouchableOpacity>
-        </View>
-
-        <GlassSurface radius={24} style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel="Previous month"
-            onPress={() => changeMonth(-1)}
-            style={{ minWidth: 42, minHeight: 42, alignItems: 'center', justifyContent: 'center' }}
-          >
-            <ChevronLeft size={20} color={isDark ? '#e1e3e0' : '#1C1C2E'} />
-          </TouchableOpacity>
-          <Text className={`mx-1.5 font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'} min-w-[105px] text-center text-sm`}>
-            {monthName} {year}
-          </Text>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel="Next month"
-            onPress={() => changeMonth(1)}
-            style={{ minWidth: 42, minHeight: 42, alignItems: 'center', justifyContent: 'center' }}
-          >
-            <ChevronRight size={20} color={isDark ? '#e1e3e0' : '#1C1C2E'} />
+          <Text accessibilityLiveRegion="polite" style={{flex:1,textAlign:'center',fontSize:16,fontWeight:'700',color:ink}}>{selectedMonth}</Text>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Next month" onPress={() => { setShowAllCategories(false); changeMonth(1); }}
+            style={{ minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center' }}>
+            <ChevronRight size={23} color={ink} />
           </TouchableOpacity>
         </GlassSurface>
-      </View>
 
-      <ScrollView 
-        className="flex-1" 
-        contentContainerStyle={{ paddingBottom: tabBarClearance + 24 }}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl 
-            refreshing={refreshing} 
-            onRefresh={onRefresh} 
-            tintColor={isDark ? '#FFFFFF' : '#0A6E4A'}
-            colors={['#0A6E4A']}
-          />
-        }
-      >
-        <View style={{ paddingHorizontal: 24 }}>
-          <FinancialDataNotice state={reportState} label="monthly reports" dark={isDark} retrying={reportFetching} onRetry={() => void onRefresh()} />
-        </View>
-        {!hasFinancialSnapshot(reportState) ? null : (
-          <View className="px-6 py-4">
-            
-            {/* KPI Row */}
-            <View style={{ flexDirection: 'row', gap: 10, marginBottom: 18 }}>
-              <KPICard 
-                title="Income" 
-                amount={summary?.total_income || 0} 
-                icon={ArrowUpCircle} 
-                color="#16A34A" 
-                textColor="text-success"
-              />
-              <KPICard 
-                title="Spent" 
-                amount={summary?.total_expense || 0} 
-                icon={ArrowDownCircle} 
-                color="#DC2626" 
-                textColor="text-error"
-              />
-              <KPICard 
-                title="Saved / Left" 
-                amount={summary?.net || 0} 
-                icon={TrendingUp} 
-                color="#0A6E4A" 
-                textColor={isDark ? 'text-dark-charcoal' : 'text-charcoal'}
-              />
-            </View>
-
-            {/* Plain-Language Monthly Takeaway Card */}
-            <GlassSurface radius={24} style={{ marginBottom: 24 }}>
-              <View className="p-4">
-                <Text className={`text-[10px] font-bold uppercase tracking-widest ${isDark ? 'text-[#4ade80]' : 'text-primary'} mb-1`}>
-                  {monthName} Takeaway
-                </Text>
-                <Text className={`text-xs leading-5 ${isDark ? 'text-gray-200' : 'text-charcoal'}`}>
-                  {(() => {
-                    const totalIncome = parseFloat(summary?.total_income || '0');
-                    const totalSpent = parseFloat(summary?.total_expense || '0');
-                    const netLeft = parseFloat(summary?.net || '0');
-                    const topCat = categoryData?.categories?.[0];
-                    if (totalIncome === 0 && totalSpent === 0) {
-                      return `No income or expenses recorded for ${monthName} ${year} yet. Log your daily spending on the Home tab to see where your money goes.`;
-                    }
-                    const topPart = topCat
-                      ? ` Your biggest spending category was ${topCat.name} (${formatGHS(topCat.amount)}).`
-                      : '';
-                    const netPart =
-                      netLeft >= 0
-                        ? ` You kept ${formatGHS(netLeft)} after expenses.`
-                        : ` You spent ${formatGHS(Math.abs(netLeft))} more than your recorded income.`;
-                    return `In ${monthName}, you earned ${formatGHS(totalIncome)} and spent ${formatGHS(totalSpent)}.${topPart}${netPart}`;
-                  })()}
-                </Text>
-              </View>
-            </GlassSurface>
-
-            {/* Category Breakdown */}
-            <GlassSurface radius={28} elevated style={{ marginBottom: 24 }}>
-              <View style={{ padding: 20, overflow: 'hidden' }}>
-                <View className="flex-row items-center mb-5">
-                  <PieIcon size={20} color={isDark ? '#4ade80' : '#0A6E4A'} />
-                  <Text className={`text-lg font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'} ml-2.5`}>Top Expenses</Text>
+        <GlassSurface radius={26} elevated>
+          <View style={{padding:18,gap:12}}>
+            <Text accessibilityRole="header" style={{fontSize:18,fontWeight:'800',color:accent}}>Monthly takeaway</Text>
+            <FinancialDataNotice state={summaryState} label="monthly summary" dark={isDark} retrying={summaryFetching} onRetry={() => void refetchSummary()} />
+            {takeaway && <Text style={{fontSize:16,lineHeight:24,color:ink}}>{takeaway}</Text>}
+            {hasFinancialSnapshot(summaryState) && <>
+              <View style={{flexDirection:compact?'column':'row',gap:12}}>
+                <View style={{flex:1,minWidth:0,borderRadius:16,padding:13,backgroundColor:isDark?'#1d372b':'#e8f4ec'}}>
+                  <Text style={{fontSize:13,color:muted}}>Recorded income</Text>
+                  <Text style={{fontSize:19,fontWeight:'800',color:accent,marginTop:4}}>{money(summary?.total_income)}</Text>
                 </View>
-                
-                {barData.length > 0 ? (
-                  <View style={{ width: '100%', overflow: 'hidden' }}>
-                    <BarChart
-                      data={barData}
-                      width={chartPlotWidth}
-                      barWidth={22}
-                      spacing={barSpacing}
-                      initialSpacing={14}
-                      noOfSections={3}
-                      barBorderRadius={6}
-                      frontColor="#16A34A"
-                      hideYAxisText={hideBalances}
-                      yAxisThickness={0}
-                      xAxisThickness={0}
-                      yAxisLabelWidth={38}
-                      hideRules
-                      xAxisLabelTextStyle={{ color: isDark ? '#e1e3e0' : '#1c221e', fontSize: 10, fontWeight: '600' }}
-                      yAxisTextStyle={{ color: isDark ? '#c4cec6' : '#40493d', fontSize: 10, fontWeight: '600' }}
-                      isAnimated
-                    />
-                  </View>
-                ) : (
-                  <Text className={`${isDark ? 'text-gray-400' : 'text-gray-500'} text-center py-10`}>No data for this month.</Text>
-                )}
-              </View>
-            </GlassSurface>
-
-            {/* Spending Trend */}
-            <GlassSurface radius={28} elevated>
-              <View style={{ padding: 20, overflow: 'hidden' }}>
-                <View className="flex-row items-center mb-5">
-                  <TrendingUp size={20} color={isDark ? '#4ade80' : '#0A6E4A'} />
-                  <Text className={`text-lg font-bold ${isDark ? 'text-dark-charcoal' : 'text-charcoal'} ml-2.5`}>6-Month Trend</Text>
+                <View style={{flex:1,minWidth:0,borderRadius:16,padding:13,backgroundColor:isDark?'#352923':'#f9eae2'}}>
+                  <Text style={{fontSize:13,color:isDark?'#e6c9b8':'#684333'}}>Recorded spending</Text>
+                  <Text style={{fontSize:19,fontWeight:'800',color:isDark?'#ffb9a0':'#903b24',marginTop:4}}>{money(summary?.total_expense)}</Text>
                 </View>
-
-                {lineData.length > 0 ? (
-                  <View style={{ width: '100%', overflow: 'hidden' }}>
-                    <LineChart
-                      data={lineData}
-                      width={chartPlotWidth}
-                      spacing={lineSpacing}
-                      initialSpacing={lineInitialSpacing}
-                      endSpacing={lineEndSpacing}
-                      thickness={3}
-                      color={isDark ? '#4ade80' : '#0A6E4A'}
-                      hideDataPoints={false}
-                      dataPointsColor={isDark ? '#86efac' : '#0A6E4A'}
-                      dataPointsRadius={3.5}
-                      noOfSections={3}
-                      hideYAxisText={hideBalances}
-                      yAxisThickness={0}
-                      xAxisThickness={1}
-                      xAxisColor={isDark ? 'rgba(74, 222, 128, 0.35)' : 'rgba(10, 110, 74, 0.25)'}
-                      yAxisLabelWidth={38}
-                      rulesLength={chartPlotWidth}
-                      rulesColor={isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.08)'}
-                      startFillColor={isDark ? '#4ade80' : '#0A6E4A'}
-                      endFillColor={isDark ? '#2e7d32' : '#0A6E4A'}
-                      startOpacity={0.35}
-                      endOpacity={0.05}
-                      areaChart
-                      curved
-                      isAnimated
-                      xAxisLabelTextStyle={{ color: isDark ? '#e1e3e0' : '#1c221e', fontSize: 10, fontWeight: '600', width: 34, textAlign: 'center' }}
-                      yAxisTextStyle={{ color: isDark ? '#c4cec6' : '#40493d', fontSize: 10, fontWeight: '600' }}
-                    />
-                  </View>
-                ) : (
-                  <Text className={`${isDark ? 'text-gray-400' : 'text-gray-500'} text-center py-10`}>Waiting for more history...</Text>
-                )}
               </View>
-            </GlassSurface>
-
+              <View style={{borderTopWidth:1,borderTopColor:isDark?'#355345':'#d8e8df',paddingTop:12,gap:4}}>
+                <Text style={{fontSize:14,fontWeight:'700',color:muted}}>Income minus spending</Text>
+                <Text style={{fontSize:22,fontWeight:'800',color:!hideBalances && net !== undefined && net < 0 ? (isDark?'#ffb9a0':'#903b24') : ink}}>{money(summary?.net)}</Text>
+                <Text style={{fontSize:13,lineHeight:19,color:muted}}>Based on recorded transactions, not your bank balance or actual savings.</Text>
+              </View>
+            </>}
           </View>
-        )}
+        </GlassSurface>
+
+        <GlassSurface radius={26} elevated>
+          <View style={{padding:18,gap:14}}>
+            <View style={{flexDirection:'row',alignItems:'center',gap:10}}>
+              <PieIcon size={22} color={accent} />
+              <Text accessibilityRole="header" style={{fontSize:18,fontWeight:'800',color:ink,flex:1}}>Where your money went</Text>
+            </View>
+            <FinancialDataNotice state={categoryState} label="expense categories" dark={isDark} retrying={categoryFetching} onRetry={() => void refetchCategory()} />
+            {hasFinancialSnapshot(categoryState) && (categories.length === 0 ? (
+              <Text style={{color:muted,fontSize:15,lineHeight:22}}>No spending recorded for {selectedMonth}. Add an expense on Home to see the breakdown.</Text>
+            ) : <>
+              {visibleCategories.map(cat => {
+                const percent = reportNumber(cat.percentage);
+                return <View key={cat.id} style={{gap:8}}>
+                  <View style={{flexDirection:'row',alignItems:'center',gap:10}}>
+                    <View style={{height:44,width:44,borderRadius:15,backgroundColor:categoryTint(cat.color,isDark),alignItems:'center',justifyContent:'center'}}>
+                      <CategoryIcon name={cat.name} icon={cat.icon} dark={isDark} />
+                    </View>
+                    <View style={{flex:1,minWidth:0,gap:3}}>
+                      <Text style={{fontSize:15,fontWeight:'700',color:ink}}>{cat.name}</Text>
+                      <Text style={{fontSize:14,color:muted}}>{formatGHS(cat.amount)}{!hideBalances && percent !== undefined ? ` · ${Math.round(percent)}% of spending` : ''}</Text>
+                    </View>
+                  </View>
+                  {!hideBalances && percent !== undefined && <View importantForAccessibility="no" style={{height:6,borderRadius:6,overflow:'hidden',backgroundColor:isDark?'#365249':'#dbece3'}}>
+                    <View style={{height:'100%',width:`${Math.min(100,Math.max(0,percent))}%`,borderRadius:6,backgroundColor:accent}}/>
+                  </View>}
+                </View>;
+              })}
+              {categories.length > 5 && <TouchableOpacity accessibilityRole="button" accessibilityState={{expanded:showAllCategories}} onPress={() => setShowAllCategories(v=>!v)}
+                style={{minHeight:44,justifyContent:'center',alignItems:'center'}}>
+                <Text style={{color:accent,fontSize:15,fontWeight:'700'}}>{showAllCategories ? 'Show top five' : `Show all ${categories.length} categories`}</Text>
+              </TouchableOpacity>}
+            </>)}
+          </View>
+        </GlassSurface>
+
+        <GlassSurface radius={26} elevated>
+          <View style={{padding:18,gap:12}}>
+            <View style={{flexDirection:'row',alignItems:'center',gap:10}}>
+              <TrendingUp size={22} color={accent} />
+              <Text accessibilityRole="header" style={{fontSize:18,fontWeight:'800',color:ink,flex:1}}>Spending over six months</Text>
+            </View>
+            <FinancialDataNotice state={trendState} label="spending trend" dark={isDark} retrying={trendFetching} onRetry={() => void refetchTrend()} />
+            {hasFinancialSnapshot(trendState) && (trendMonths.length === 0 ? <Text style={{color:muted,fontSize:14}}>Waiting for spending history.</Text> : <>
+              {canShowChart && <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={{overflow:'hidden',width:'100%'}}>
+                <LineChart data={trendMonths.map(({value,label})=>({value,label}))} width={chartPlotWidth} spacing={chartSpacing}
+                  initialSpacing={18} endSpacing={18} thickness={3} color={accent} dataPointsColor={accent} dataPointsRadius={3}
+                  noOfSections={3} yAxisThickness={0} xAxisThickness={0} yAxisLabelWidth={38} rulesLength={chartPlotWidth}
+                  rulesColor={isDark?'#355345':'#d8e8df'} isAnimated={!reduceMotion}
+                  xAxisLabelTextStyle={{color:muted,fontSize:11,width:35,textAlign:'center'}} yAxisTextStyle={{color:muted,fontSize:11}} />
+              </View>}
+              {trendMonths.map(m => <View key={`${m.year}-${m.month}`} style={{flexDirection:'row',flexWrap:'wrap',justifyContent:'space-between',gap:6}}>
+                <Text style={{color:muted,fontSize:14}}>{m.label} {m.year}</Text>
+                <Text style={{color:ink,fontSize:14,fontWeight:'700'}}>{formatGHS(m.value)}</Text>
+              </View>)}
+            </>)}
+          </View>
+        </GlassSurface>
+
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Export ${selectedMonth} PDF statement`}
+          accessibilityState={{disabled:isDownloadingPdf || summaryState !== 'ready',busy:isDownloadingPdf}}
+          disabled={isDownloadingPdf || summaryState !== 'ready'} onPress={handleDownloadPdfStatement}
+          style={{minHeight:52,borderRadius:18,borderWidth:1,borderColor:isDark?'#496456':'#bcd9c7',padding:14,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:8,opacity:summaryState==='ready'?1:0.6}}>
+          {isDownloadingPdf ? <ActivityIndicator size="small" color={accent}/> : <FileText size={20} color={accent}/>}
+          <Text style={{color:accent,fontSize:15,fontWeight:'700',flexShrink:1}}>{isDownloadingPdf ? 'Preparing statement…' : 'Export monthly PDF statement'}</Text>
+        </TouchableOpacity>
       </ScrollView>
     </SafeAreaView>
   );
 };
 
 export default ReportsScreen;
-

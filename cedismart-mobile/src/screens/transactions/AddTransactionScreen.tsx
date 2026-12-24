@@ -1,13 +1,15 @@
+import { CategoryIcon } from '../../components/shared/CategoryIcon';
+import { categoryTint } from '../../utils/categoryPresentation';
 import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useRef, useEffect } from 'react';
 import { GlassButton } from '../../components/glass/GlassButton';
 import { GlassSurface } from '../../components/glass/GlassSurface';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { View, Text, TextInput, TouchableOpacity, KeyboardAvoidingView, Platform, ScrollView, Alert, ActivityIndicator, Image, StyleSheet, BackHandler, Keyboard } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, KeyboardAvoidingView, Platform, ScrollView, Alert, ActivityIndicator, Image, StyleSheet, BackHandler, Keyboard, useWindowDimensions } from 'react-native';
 import { useForm, Controller } from 'react-hook-form';
 import BottomSheet from '../../components/shared/AppBottomSheet';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { ChevronRight, Calendar, ArrowLeft, Wallet, Tag, Receipt, CheckCircle, Sparkles, X, Plus } from 'lucide-react-native';
+import { ChevronRight, Calendar, ArrowLeft, Wallet, Receipt, CheckCircle, Sparkles, X, Plus } from 'lucide-react-native';
 import AccountPicker from '../../components/shared/AccountPicker';
 import CategoryPicker from '../../components/shared/CategoryPicker';
 import { CoinBackground } from '../../components/shared/CoinBackground';
@@ -54,6 +56,8 @@ const formatSelectedDateLabel = (dateStr: string) => {
 };
 
 const AddTransactionScreen = ({ navigation, route }: any) => {
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width < 350 || fontScale >= 1.3;
   const theme = useThemeStore((state) => state.theme);
   const isDark = theme === 'dark';
   const { hidden: hideBalances, formatGHS } = usePrivacy();
@@ -355,9 +359,9 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
             {transactionType === 'expense' ? 'Add Expense' : 'Add Income'}
           </Text>
         </View>
-        <GlassSurface variant="clear" radius={16} style={{ paddingHorizontal: 10, paddingVertical: 6, flexShrink: 0 }}>
-          <Text numberOfLines={1} className={`text-[10px] font-bold uppercase tracking-wider ${isDark ? 'text-gray-300' : 'text-outline'}`}>₵ GHANA CEDI</Text>
-        </GlassSurface>
+        {!compact && <GlassSurface variant="clear" radius={16} style={{ paddingHorizontal: 10, paddingVertical: 6, flexShrink: 0 }}>
+          <Text className={`text-xs font-bold ${isDark ? 'text-gray-300' : 'text-gray-600'}`}>GHS</Text>
+        </GlassSurface>}
       </View>
 
       <KeyboardAvoidingView 
@@ -369,15 +373,16 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
             
             {/* Amount Section */}
             <View className="mb-8 items-center">
-              <Text className={`font-label uppercase tracking-widest text-[10px] ${isDark ? 'text-gray-400' : 'text-outline'} mb-3`}>Enter Amount</Text>
-              <View className="flex-row items-baseline space-x-3">
+              <Text className={`font-label font-semibold text-sm ${isDark ? 'text-gray-300' : 'text-gray-600'} mb-3`}>Amount in Ghana cedis</Text>
+              <View style={{flexDirection:'row',alignItems:'baseline',justifyContent:'center',gap:6,width:'100%',maxWidth:360}}>
                 <Text className="font-headline font-bold text-2xl text-primary">₵</Text>
                 <Controller
                   control={control}
                   name="amount"
                   render={({ field: { onChange, onBlur, value } }) => (
                     <TextInput
-                      className={`min-w-[180px] text-center font-headline font-extrabold text-6xl tracking-tighter ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}
+                      style={{flex:1,minWidth:0,fontSize:compact?38:54}}
+                      className={`text-center font-headline font-extrabold tracking-tighter ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}
                       placeholder="0.00"
                       placeholderTextColor={isDark ? '#374151' : '#D1D5DB'}
                       keyboardType="decimal-pad"
@@ -399,6 +404,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
             <View className="mb-8 w-full max-w-[280px] self-center">
               <GlassSurface radius={999} style={{ padding: 6, flexDirection: 'row' }}>
                 <TouchableOpacity
+                  accessibilityRole="button" accessibilityState={{selected: transactionType === 'expense'}} style={{minHeight:44,justifyContent:'center'}}
                   onPress={() => {
                     if (transactionType === 'expense') return;
                     setValue('transaction_type', 'expense');
@@ -411,6 +417,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                   <Text className={`font-headline font-bold text-sm ${transactionType === 'expense' ? 'text-white' : isDark ? 'text-dark-on-surface-variant' : 'text-on-surface-variant'}`}>Expense</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
+                  accessibilityRole="button" accessibilityState={{selected: transactionType === 'income'}} style={{minHeight:44,justifyContent:'center'}}
                   onPress={() => {
                     if (transactionType === 'income') return;
                     setValue('transaction_type', 'income');
@@ -437,6 +444,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                 ]}
               >
                 <TouchableOpacity
+                  accessibilityRole="button" accessibilityLabel="Import mobile money SMS" accessibilityState={{expanded:showAiPaste}}
                   onPress={() => {
                     Haptics.selectionAsync().catch(() => {});
                     setShowAiPaste(!showAiPaste);
@@ -452,7 +460,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                       <Text className={`font-headline font-bold text-sm ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}>
                         Import MoMo SMS Alert
                       </Text>
-                      <Text className={`font-body text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`} numberOfLines={1}>
+                      <Text className={`font-body text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
                         Paste an MTN, Telecel, or bank SMS to pre-fill
                       </Text>
                     </View>
@@ -521,7 +529,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
             {reviewImported && <Text accessibilityLiveRegion="polite" className={`text-sm mb-3 ${isDark ? 'text-gray-200' : 'text-gray-700'}`}>SMS details filled. Check the amount, category, date and account before saving.</Text>}
             {/* Core Fields Grid */}
             <View className="space-y-4">
-              <View style={{ flexDirection: 'row', gap: 14, marginBottom: 14 }}>
+              <View style={{ flexDirection: compact ? 'column' : 'row', gap: 14, marginBottom: 14 }}>
                 {/* Category Picker */}
                 <View
                   style={[
@@ -535,18 +543,19 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                   ]}
                 >
                   <TouchableOpacity
+                    accessibilityRole="button" accessibilityLabel={`Category: ${categoryName}`}
                     onPress={() => categorySheetRef.current?.snapToIndex(0)}
                     activeOpacity={0.85}
                     style={{ padding: 18 }}
                   >
                     <View 
                       className="w-11 h-11 rounded-2xl items-center justify-center mb-3"
-                      style={{ backgroundColor: categoryName === 'Select Category' ? (isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)') : `${categoryColor}25` }}
+                      style={{ backgroundColor: categoryTint(categoryColor, isDark) }}
                     >
-                      <Tag size={22} color={categoryName === 'Select Category' ? (isDark ? '#b2b6b1' : '#707a6c') : categoryColor} />
+                      <CategoryIcon name={categoryName} dark={isDark} size={22} />
                     </View>
-                    <Text className={`font-label uppercase tracking-widest text-[10px] ${isDark ? 'text-gray-400' : 'text-outline'} mb-1`}>Category</Text>
-                    <Text className={`font-headline font-bold text-base ${categoryName === 'Select Category' ? isDark ? 'text-gray-400' : 'text-outline/60' : isDark ? 'text-dark-on-surface' : 'text-on-surface'}`} numberOfLines={1}>
+                    <Text className={`font-label font-semibold text-sm ${isDark ? 'text-gray-300' : 'text-gray-600'} mb-1`}>Category</Text>
+                    <Text className={`font-headline font-bold text-base ${categoryName === 'Select Category' ? isDark ? 'text-gray-400' : 'text-outline/60' : isDark ? 'text-dark-on-surface' : 'text-on-surface'}`} >
                       {categoryName}
                     </Text>
                     {showErrors && !selectedCategoryId && <Text accessibilityRole="alert" className="text-error text-xs mt-2">Choose a category</Text>}
@@ -566,6 +575,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                   ]}
                 >
                   <TouchableOpacity
+                    accessibilityRole="button" accessibilityLabel={`${transactionType === 'income' ? 'Received in' : 'Paid with'}: ${accountName}`}
                     onPress={() => accountSheetRef.current?.snapToIndex(0)}
                     activeOpacity={0.85}
                     style={{ padding: 18 }}
@@ -573,10 +583,10 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                     <View className={`w-11 h-11 rounded-2xl ${isDark ? 'bg-secondary/20' : 'bg-secondary/10'} items-center justify-center mb-3`}>
                       <Wallet size={22} color={isDark ? '#818cf8' : '#4c56af'} />
                     </View>
-                    <Text className={`font-label uppercase tracking-widest text-[10px] ${isDark ? 'text-gray-400' : 'text-outline'} mb-1`}>
+                    <Text className={`font-label font-semibold text-sm ${isDark ? 'text-gray-300' : 'text-gray-600'} mb-1`}>
                       {transactionType === 'income' ? 'Received In' : 'Paid With'}
                     </Text>
-                    <Text className={`font-headline font-bold text-base ${accountName === 'Select Account' ? isDark ? 'text-gray-400' : 'text-outline/60' : isDark ? 'text-dark-on-surface' : 'text-on-surface'}`} numberOfLines={1}>
+                    <Text className={`font-headline font-bold text-base ${accountName === 'Select Account' ? isDark ? 'text-gray-400' : 'text-outline/60' : isDark ? 'text-dark-on-surface' : 'text-on-surface'}`} >
                       {accountName}
                     </Text>
                     {!selectedAccountId && accounts?.length === 0 && <Text className={`text-xs mt-2 ${isDark ? 'text-gray-300' : 'text-gray-600'}`}>Add cash, MoMo or bank</Text>}
@@ -598,6 +608,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                 ]}
               >
                 <TouchableOpacity
+                  accessibilityRole="button" accessibilityLabel={`Date: ${formatSelectedDateLabel(selectedDateStr)}`} accessibilityState={{expanded:showDateOptions}}
                   activeOpacity={0.85}
                   onPress={() => {
                     Haptics.selectionAsync().catch(() => {});
@@ -611,7 +622,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                         <Calendar size={22} color={isDark ? '#b2b8b2' : '#40493d'} />
                       </View>
                       <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text className={`font-label uppercase tracking-widest text-[10px] ${isDark ? 'text-gray-400' : 'text-outline'} mb-1`}>Date</Text>
+                        <Text className={`font-label font-semibold text-sm ${isDark ? 'text-gray-300' : 'text-gray-600'} mb-1`}>Date</Text>
                         <Text className={`font-headline font-bold text-base ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}>
                           {formatSelectedDateLabel(selectedDateStr)}
                         </Text>
@@ -627,12 +638,13 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
 
                 {showDateOptions && (
                   <View className="px-4 pb-4 pt-1 border-t border-outline-variant/10">
-                    <View className="flex-row space-x-2 mt-2">
+                    <View style={{flexDirection:compact?'column':'row',gap:8,marginTop:8}}>
                       <TouchableOpacity
                         onPress={() => {
                           setValue('transaction_date', toDateString(new Date()));
                           setShowNativeDatePicker(false);
                         }}
+                        accessibilityRole="button" accessibilityLabel="Today" style={{minHeight:44,justifyContent:'center'}}
                         className={`flex-1 py-2.5 rounded-xl items-center ${selectedDateStr === toDateString(new Date()) ? 'bg-primary' : isDark ? 'bg-white/10' : 'bg-black/5'}`}
                       >
                         <Text className={`text-xs font-bold ${selectedDateStr === toDateString(new Date()) ? 'text-white' : isDark ? 'text-white' : 'text-charcoal'}`}>Today</Text>
@@ -644,11 +656,13 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                           setValue('transaction_date', toDateString(y));
                           setShowNativeDatePicker(false);
                         }}
+                        accessibilityRole="button" accessibilityLabel="Yesterday" style={{minHeight:44,justifyContent:'center'}}
                         className={`flex-1 py-2.5 rounded-xl items-center ${(() => { const y = new Date(); y.setDate(y.getDate() - 1); return selectedDateStr === toDateString(y); })() ? 'bg-primary' : isDark ? 'bg-white/10' : 'bg-black/5'}`}
                       >
                         <Text className={`text-xs font-bold ${(() => { const y = new Date(); y.setDate(y.getDate() - 1); return selectedDateStr === toDateString(y); })() ? 'text-white' : isDark ? 'text-white' : 'text-charcoal'}`}>Yesterday</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
+                        accessibilityRole="button" accessibilityLabel="Pick a date" style={{minHeight:44,justifyContent:'center'}}
                         onPress={() => setShowNativeDatePicker(true)}
                         className={`flex-1 py-2.5 rounded-xl items-center ${isDark ? 'bg-white/10' : 'bg-black/5'}`}
                       >
@@ -690,7 +704,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                   },
                 ]}
               >
-                <Text className={`font-label uppercase tracking-widest text-[10px] ${isDark ? 'text-gray-400' : 'text-outline'} mb-2`}>Note (Optional)</Text>
+                <Text className={`font-label font-semibold text-sm ${isDark ? 'text-gray-300' : 'text-gray-600'} mb-2`}>Note (Optional)</Text>
                 <Controller
                   control={control}
                   name="description"
@@ -698,6 +712,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                     <TextInput
                       className={`w-full font-body ${isDark ? 'text-dark-on-surface' : 'text-on-surface'} text-base`}
                       maxLength={255}
+                      accessibilityLabel="Optional transaction note"
                       placeholder="e.g. Waakye lunch, Trotro to Circle..."
                       placeholderTextColor={isDark ? '#6b7280' : '#707a6c80'}
                       value={value}
@@ -709,7 +724,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
               </View>
 
               {showErrors && (watch('description') || '').length > 255 && <Text accessibilityRole="alert" className="text-error text-xs mb-2">Keep notes under 256 characters.</Text>}
-              {/* Progressive Disclosure: More details (Tags & Receipt) */}
+              {/* Progressive Disclosure: More details */}
               <View
                 style={[
                   styles.formFieldCard,
@@ -720,14 +735,15 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                 ]}
               >
                 <TouchableOpacity
+                  accessibilityRole="button" accessibilityLabel="More transaction details" accessibilityState={{ expanded: showMoreDetails }}
                   onPress={() => setShowMoreDetails(!showMoreDetails)}
                   activeOpacity={0.85}
                   style={{ padding: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
                 >
-                  <View className="flex-row items-center">
+                  <View style={{flex:1,minWidth:0,flexDirection:'row',alignItems:'center',flexWrap:'wrap'}}>
                     <Receipt size={18} color={isDark ? '#9ca3af' : '#707a6c'} />
                     <Text className={`ml-3 font-headline font-bold text-sm ${isDark ? 'text-dark-on-surface' : 'text-on-surface'}`}>
-                      More details (Tags & Receipt)
+                      More details
                     </Text>
                     {(tags.length > 0 || receiptImage) && (
                       <View className="ml-2 px-2 py-0.5 rounded-full bg-primary/15">
@@ -747,7 +763,7 @@ const AddTransactionScreen = ({ navigation, route }: any) => {
                 {showMoreDetails && (
                   <View className="px-4 pb-4 pt-2 border-t border-outline-variant/10">
                     {/* Cross-Platform Inline Tag Input */}
-                    <Text className={`font-label uppercase tracking-widest text-[10px] ${isDark ? 'text-gray-400' : 'text-outline'} mb-2`}>
+                    <Text className={`font-label font-semibold text-sm ${isDark ? 'text-gray-300' : 'text-gray-600'} mb-2`}>
                       Tags
                     </Text>
                     <View className="flex-row items-center space-x-2 mb-3">
