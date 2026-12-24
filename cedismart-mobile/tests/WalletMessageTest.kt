@@ -1,6 +1,8 @@
 import com.cedismart.app.WalletMessage
 
 fun main() {
+    for (code in listOf(-1, 0, 401, 403, 408, 429, 500, 502, 503, 504)) check(WalletMessage.retryable(code))
+    for (code in listOf(200, 201, 409, 422)) check(!WalletMessage.retryable(code))
     val receipt = "Payment received for GHS 150.00 from Kofi. Current Balance: GHS 1,240.50. Financial Transaction ID: 29481920192."
     for (sender in listOf("T-CASH", "T Cash", "MobileMoney", "MTN-MoMo", "TelecelCash", "VodaCash", "AT Money", "AirtelTigo Money")) {
         check(WalletMessage.accepts(sender, receipt))

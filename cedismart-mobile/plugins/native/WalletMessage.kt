@@ -13,6 +13,9 @@ object WalletMessage {
     // Telecel Cash confirmations start with the numeric transaction ID instead of a label.
     private val leadingId = Regex("""^\s*\d{10,20}\b""")
 
+    fun retryable(code: Int) = code <= 0 || code in 500..599 || code in 300..399 ||
+        code in setOf(401, 403, 408, 425, 429)
+
     fun accepts(sender: String, body: String): Boolean {
         if (sender.lowercase().replace(Regex("""[\s-]"""), "") !in senders) return false
         val text = footer.replace(body.lowercase().replace(Regex("""\s+"""), " "), "").trim()

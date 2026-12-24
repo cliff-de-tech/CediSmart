@@ -81,10 +81,33 @@ class MomoSyncModule(private val context: ReactApplicationContext) :
             }
             edit.putString("user", user).putString("credential", encrypted)
                 .putString("api_url", api.trimEnd('/')).apply()
+            if (WalletQueue.store(context, user).all.isNotEmpty()) {
+                prefs.getString("queue", null)?.let { WalletQueue.schedule(context, it, true) }
+            }
             promise.resolve(true)
         } catch (e: Exception) {
             promise.reject("SMS_CONFIG", "Could not secure wallet sync.", e)
         }
+    }
+
+    @ReactMethod
+    fun pendingWalletAlerts(owner: String, promise: Promise) {
+        val list = Arguments.createArray()
+        if (prefs.getString("user", null) == owner) {
+            for ((key, sealed) in WalletQueue.store(context, owner).all.toSortedMap()) {
+                val entry = Arguments.createMap()
+                entry.putString("id", key)
+                try {
+                    val data = org.json.JSONObject(SyncStorage.open(sealed as String))
+                    entry.putString("provider", data.getString("sender"))
+                    entry.putDouble("received", data.getLong("received_at").toDouble())
+                } catch (_: Exception) {
+                    entry.putString("provider", "Wallet")
+                }
+                list.pushMap(entry)
+            }
+        }
+        promise.resolve(list)
     }
 
     @ReactMethod
