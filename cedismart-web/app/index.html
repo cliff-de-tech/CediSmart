@@ -8,7 +8,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="app.css?v=2.1.2">
+  <link rel="stylesheet" href="app.css?v=2.2.0">
+  <link rel="stylesheet" href="companion.css?v=2.2.0">
   <link rel="icon" type="image/jpg" href="../assets/app_icon.jpg">
 </head>
 <body class="dark-mode">
@@ -148,7 +149,7 @@
       <div class="sidebar-footer">
         <div class="user-profile" id="sidebar-profile-trigger" title="Open Profile & Settings">
           <div class="user-avatar" id="user-avatar-wrapper">
-            <img id="sidebar-avatar-img" class="user-avatar-img" src="https://lh3.googleusercontent.com/aida-public/AB6AXuCPbtwyh4Eo_96C5zd6dFJFY9kbHP067jJpa7Aayw3aUk1co9x1_rJZOkN1473J1n10wGOmZyH_imPk56BMFUhtqh97n0NlHcDadkkvYPKlykD_wgKQ0fNUrBK4Iu1lJLUicP3eclDQXCGAAWUx5hODGPkFmHdt7ak3QMG9zCIQ1woeQWjZ7lpo8WpbJ3fIQepJ_Q7ZT7r1xyJBsDS0TdhOmQJP54CdoizSC8UpE8ln59Y5-6_lJNv8GhvkiAlc4Ddi9D8xyhpQ_YM" alt="Profile Photo">
+            <img id="sidebar-avatar-img" class="user-avatar-img" src="profile.svg" alt="Profile Photo">
             <span id="user-avatar-initials" class="hidden">CS</span>
           </div>
           <div class="user-details">
@@ -178,13 +179,19 @@
         </div>
         <div class="header-right">
           <div class="live-date" id="live-date-display"></div>
+          <button type="button" id="privacy-btn" aria-label="Hide amounts" class="btn-icon-round">
+            <svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path id="privacy-slash" d="M3 3L21 21"/></svg>
+          </button>
+          <button type="button" id="activity-btn" class="btn-icon-round" aria-label="Notifications">
+            <svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M5 10a7 7 0 1 1 14 0q0 5 2 7H3q2 -2 2 -7M9 19q3 5 6 0"/></svg>
+          </button>
           <button id="app-theme-toggle" class="btn-icon-round" title="Toggle Light / Dark Theme">☀️</button>
           <button id="quick-add-btn" class="btn btn-primary btn-sm" title="Log Transaction">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
             <span>Log Transaction</span>
           </button>
           <button type="button" id="header-profile-btn" class="header-avatar-btn" title="My Profile & Settings">
-            <img id="header-avatar-img" class="user-avatar-img" src="https://lh3.googleusercontent.com/aida-public/AB6AXuCPbtwyh4Eo_96C5zd6dFJFY9kbHP067jJpa7Aayw3aUk1co9x1_rJZOkN1473J1n10wGOmZyH_imPk56BMFUhtqh97n0NlHcDadkkvYPKlykD_wgKQ0fNUrBK4Iu1lJLUicP3eclDQXCGAAWUx5hODGPkFmHdt7ak3QMG9zCIQ1woeQWjZ7lpo8WpbJ3fIQepJ_Q7ZT7r1xyJBsDS0TdhOmQJP54CdoizSC8UpE8ln59Y5-6_lJNv8GhvkiAlc4Ddi9D8xyhpQ_YM" alt="Profile">
+            <img id="header-avatar-img" class="user-avatar-img" src="profile.svg" alt="Profile">
           </button>
         </div>
       </header>
@@ -543,9 +550,9 @@
                   <div>
                     <div style="display: flex; align-items: center; gap: 8px;">
                       <h3 style="margin: 0; font-size: 1.05rem;">CediSmart Support</h3>
-                      <span class="badge badge-accent" style="font-size: 0.65rem;">Gemini 2.5</span>
+
                     </div>
-                    <span class="support-status-text">Sovereign financial guidance &amp; MoMo audit</span>
+                    <span class="support-status-text"><span id="chat-status">Text history syncs across devices</span></span>
                   </div>
                 </div>
 
@@ -557,12 +564,30 @@
                     <button type="button" class="lang-pill" data-lang="twi" title="Twi">🇬🇭 Twi</button>
                   </div>
                   <!-- Clear Chat -->
-                  <button type="button" class="btn-icon-sm" id="clear-ai-chat-btn" title="Clear Conversation">
+                  <button type="button" class="btn-icon-sm" id="clear-ai-chat-btn" title="Delete conversation" aria-label="Delete conversation">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                   </button>
                 </div>
               </div>
 
+              <div class="thread-bar">
+                <select id="threads" aria-label="Chat history"></select>
+                <button type="button" id="pin-chat">Pin</button>
+                <button type="button" id="new-chat">+ New</button>
+                <button type="button" id="start-voice" aria-pressed="false">
+                  <svg width="15" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 8v2M5.5 4v10M9 2v14M12.5 5v8M16 8v2"/></svg>
+                  <span>Voice</span>
+                </button>
+              </div>
+              <div class="voice-strip" id="voice-strip" hidden>
+                <div class="voice-state"><meter id="voice-level" aria-label="Microphone level" min="0" max="1"></meter>
+                  <span id="voice-status" role="status">Connecting…</span></div>
+                <select id="voice-persona" aria-label="Assistant voice"><option value="akosua">Akosua</option><option value="kwame">Kwame</option><option value="esi">Esi</option></select>
+                <button type="button" id="mute-voice">Mute</button>
+                <button type="button" id="quiet-voice" aria-pressed="false">Quiet</button>
+                <button type="button" id="skip-voice" hidden>Skip</button>
+                <div id="voice-caption"></div>
+              </div>
               <!-- Controls Strip -->
               <div class="ai-controls-strip">
                 <label class="ai-toggle-chip" title="Auto-commit transactions without confirmation">
@@ -600,6 +625,9 @@
 
               <!-- Quick Starter Prompts Row -->
               <div class="ai-quick-prompts-row" id="ai-quick-prompts-row">
+                <button type="button" class="insight-chip" data-insight="week">This week</button>
+                <button type="button" class="insight-chip" data-insight="budgets">Budget check</button>
+                <button type="button" class="insight-chip" data-insight="trends">Cash flow</button>
                 <button type="button" class="quick-prompt-chip" data-prompt="What is my current net balance and safe-to-spend today?">
                   <span>⚡</span> Safe-to-spend today?
                 </button>
@@ -631,6 +659,7 @@
                   <input type="file" id="ai-receipt-input" accept="image/*" class="hidden">
                 </label>
                 <input type="text" id="ai-chat-input" aria-label="Message CediSmart" placeholder="Message CediSmart…">
+                <button type="button" id="stop-reply" class="btn btn-primary btn-sm" hidden>Stop</button>
                 <button type="submit" id="ai-send-btn" aria-label="Send message" class="btn btn-primary btn-sm">
                   <span>Send</span>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
@@ -817,7 +846,7 @@
                 <div class="settings-profile-hero">
                   <div class="settings-avatar-wrapper">
                     <div class="settings-avatar-ring">
-                      <img id="settings-avatar-img" src="https://lh3.googleusercontent.com/aida-public/AB6AXuCPbtwyh4Eo_96C5zd6dFJFY9kbHP067jJpa7Aayw3aUk1co9x1_rJZOkN1473J1n10wGOmZyH_imPk56BMFUhtqh97n0NlHcDadkkvYPKlykD_wgKQ0fNUrBK4Iu1lJLUicP3eclDQXCGAAWUx5hODGPkFmHdt7ak3QMG9zCIQ1woeQWjZ7lpo8WpbJ3fIQepJ_Q7ZT7r1xyJBsDS0TdhOmQJP54CdoizSC8UpE8ln59Y5-6_lJNv8GhvkiAlc4Ddi9D8xyhpQ_YM" alt="Profile Photo">
+                      <img id="settings-avatar-img" src="profile.svg" alt="Profile Photo">
                       <label for="avatar-upload-input" class="avatar-camera-badge" title="Change profile photo" aria-label="Change photo">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
                       </label>
@@ -857,6 +886,11 @@
                 <div class="divider" style="margin: 18px 0;"></div>
 
                 <!-- Theme Appearance Segmented Switch -->
+                <div class="settings-appearance-row">
+                  <div><span class="settings-sub-label">What’s new</span>
+                    <p class="settings-sub-desc">Voice, synced conversations and privacy controls</p></div>
+                  <button type="button" class="btn btn-sm" id="release-notes">View changes</button>
+                </div>
                 <div class="settings-appearance-row">
                   <div>
                     <span class="settings-sub-label">Appearance Theme</span>
@@ -1150,6 +1184,15 @@
     </div>
   </div>
 
-  <script src="app.js?v=2.1.2"></script>
+  <dialog id="activity" aria-labelledby="activity-heading">
+    <header>
+      <h2 id="activity-heading">Notifications</h2>
+      <button id="activity-close" type="button" aria-label="Close notifications" class="btn-icon-round">✕</button>
+    </header>
+    <div id="activity-rows"></div>
+  </dialog>
+  <script src="app.js?v=2.2.0"></script>
+  <script src="companion.js?v=2.2.0"></script>
+  <script src="voice.js?v=2.2.0"></script>
 </body>
 </html>

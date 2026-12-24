@@ -15,8 +15,14 @@ const DIRECT_API_URL = IS_LOCAL
 // with automatic fallback to DIRECT_API_URL.
 let preferProxy = !IS_LOCAL;
 
-const DEFAULT_AVATAR_URL =
-  'https://images.unsplash.com/photo-1531384441138-2736e62e0919?auto=format&fit=crop&w=150&q=80';
+const DEFAULT_AVATAR_URL = 'profile.svg';
+
+// Names and descriptions may have been entered on a different device.
+function htmlText(value) {
+  const span = document.createElement('span');
+  span.textContent = String(value ?? '');
+  return span.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 
 const state = {
   token: localStorage.getItem('access_token') || null,
@@ -78,7 +84,15 @@ const getHeaders = () => {
 };
 
 // Exact match with cedismart-mobile/src/utils/currency.ts formatGHS()
+const cediFormatter = new Intl.NumberFormat('en-GH', {
+    style: 'currency',
+    currency: 'GHS',
+    currencyDisplay: 'code',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
 const formatCedi = (amount, options = {}) => {
+  if (state.isMasked) return '₵ ••••';
   const num = typeof amount === 'string' ? parseFloat(amount) : Number(amount ?? 0);
   const safeVal = Number.isFinite(num) ? num : 0;
 
@@ -89,13 +103,7 @@ const formatCedi = (amount, options = {}) => {
     return `₵\u00A0${(safeVal / 1_000).toFixed(1)}K`;
   }
 
-  const formatted = new Intl.NumberFormat('en-GH', {
-    style: 'currency',
-    currency: 'GHS',
-    currencyDisplay: 'code',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })
+  const formatted = cediFormatter
     .format(Math.abs(safeVal))
     .replace('GHS', '₵')
     .replace(/\s+/g, '\u00A0');
@@ -295,6 +303,9 @@ function computeSafeToSpend() {
 // 3. RESILIENT API CLIENT WITH PROXY FALLBACK & TOKEN REFRESH
 // ---------------------------------------------------------------------------
 async function rawFetchWithFallback(endpoint, config) {
+  if (endpoint === '/support/respond' && location.hostname === 'cedismartweb.netlify.app') {
+    return fetch(DIRECT_API_URL + endpoint, config);
+  }
   if (preferProxy) {
     try {
       const proxyRes = await fetch(`/api/v1${endpoint}`, config);
@@ -304,14 +315,36 @@ async function rawFetchWithFallback(endpoint, config) {
         return proxyRes;
       }
       preferProxy = false;
-    } catch {
+    } catch (error) {
+      if (config.signal?.aborted || (config.method && config.method !== 'GET')) throw error;
       preferProxy = false;
     }
   }
   return await fetch(`${DIRECT_API_URL}${endpoint}`, config);
 }
 
+let refreshing;
+async function refreshSession(token) {
+  const refreshRes = await rawFetchWithFallback('/auth/token/refresh', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refresh_token: token }),
+  });
+  if (token !== state.refreshToken) throw new Error('Account changed');
+  if (!refreshRes.ok) {
+    if ([401,403].includes(refreshRes.status)) logoutUser();
+    throw new Error('Could not renew your session.');
+  }
+  const data = await refreshRes.json();
+  if (token !== state.refreshToken) throw new Error('Account changed');
+  state.token = data.access_token;
+  state.refreshToken = data.refresh_token || token;
+  localStorage.setItem('access_token', state.token);
+  localStorage.setItem('refresh_token', state.refreshToken);
+}
+
 async function apiFetch(endpoint, options = {}, isRetry = false) {
+  const account = state.user?.id;
+  const access = state.token;
   const config = {
     ...options,
     headers: {
@@ -330,30 +363,16 @@ async function apiFetch(endpoint, options = {}, isRetry = false) {
       !endpoint.includes('/auth/login') &&
       !endpoint.includes('/auth/token/refresh')
     ) {
-      // Attempt silent token refresh
-      try {
-        const refreshRes = await rawFetchWithFallback('/auth/token/refresh', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ refresh_token: state.refreshToken }),
-        });
-        if (refreshRes.ok) {
-          const refreshData = await refreshRes.json();
-          state.token = refreshData.access_token;
-          if (refreshData.refresh_token) {
-            state.refreshToken = refreshData.refresh_token;
-            localStorage.setItem('refresh_token', refreshData.refresh_token);
-          }
-          localStorage.setItem('access_token', refreshData.access_token);
-          return await apiFetch(endpoint, options, true);
-        }
-      } catch (refreshErr) {
-        console.warn('Silent token refresh failed:', refreshErr);
+      if (account !== state.user?.id) throw new Error('Account changed');
+      if (access === state.token) {
+        refreshing ??= refreshSession(state.refreshToken).finally(() => { refreshing = null; });
+        await refreshing;
       }
-      logoutUser();
-      throw new Error('Your session has expired. Please sign in again.');
+      if (account !== state.user?.id) throw new Error('Account changed');
+      return apiFetch(endpoint, options, true);
     }
 
+    if (response.ok && options.headers?.Accept === 'application/x-ndjson') return response;
     if (response.status === 204) {
       return null;
     }
@@ -407,6 +426,7 @@ async function handleLogin(e) {
     localStorage.setItem('refresh_token', response.refresh_token);
 
     await fetchUserProfile();
+    if (!state.user) return;
 
     document.getElementById('auth-container').classList.add('hidden');
     document.getElementById('app-container').classList.remove('hidden');
@@ -414,8 +434,8 @@ async function handleLogin(e) {
     document.getElementById('login-phone').value = '+233';
 
     await loadAppData();
-    navigateToView('dashboard');
-    showToast('Welcome back to CediSmart!');
+    if (state.user) navigateToView('dashboard');
+    if (state.user) showToast('Welcome back to CediSmart!');
   } catch (error) {
     errorBanner.textContent = error.message;
     errorBanner.classList.remove('hidden');
@@ -456,6 +476,7 @@ async function fetchUserProfile() {
     if (escPhone && displayPhone) escPhone.value = displayPhone;
 
     if (!savingPhoto && version === photoRevision) displayProfilePhoto(user);
+    beginLiveSync(user.id);
   } catch (error) {
     console.error('Failed to fetch user profile:', error);
     logoutUser();
@@ -463,6 +484,9 @@ async function fetchUserProfile() {
 }
 
 function logoutUser() {
+  endLiveSync();
+  state.monthlyReport = state.categoryReport = state.trendsReport = state.parsedSMS = null;
+  state.pagination.page = 1;
   resetSupportChat(true);
   if (state.refreshToken && state.token) {
     rawFetchWithFallback('/auth/logout', {
@@ -486,6 +510,10 @@ function logoutUser() {
   localStorage.removeItem('access_token');
   localStorage.removeItem('refresh_token');
 
+  state.currentView = 'dashboard';
+  for (const id of ['report-categories-container','report-trends-container','report-total-income','report-total-expense','report-net-savings','report-savings-rate']) {
+    document.getElementById(id)?.replaceChildren();
+  }
   document.getElementById('app-container').classList.add('hidden');
   document.getElementById('auth-container').classList.remove('hidden');
 }
@@ -493,51 +521,56 @@ function logoutUser() {
 // ---------------------------------------------------------------------------
 // 5. APPLICATION DATA LOADERS
 // ---------------------------------------------------------------------------
-async function loadAppData() {
-  try {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = now.getMonth() + 1;
-    const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
-    const endDate = new Date(year, month, 0).toISOString().split('T')[0];
+let loadVersion = 0;
+let filterVersion = 0;
+function ledgerQuery() {
+  const query = new URLSearchParams({page:state.pagination.page, per_page:state.pagination.per_page});
+  if (state.currentView === 'transactions') {
+    const search = document.getElementById('txn-search-input').value.trim();
+    const type = document.getElementById('txn-type-filter').value;
+    if (search) query.set('search', search);
+    if (type) query.set('transaction_type', type);
+  }
+  return '/transactions/?' + query;
+}
 
-    const [
-      accountsData,
-      categoriesData,
-      summaryData,
-      transactionsPage,
-      budgetsData,
-      monthlyRep,
-      catRep,
-      trendsRep,
-    ] = await Promise.all([
-      apiFetch('/accounts/').catch(() => []),
-      apiFetch('/categories/').catch(() => []),
-      apiFetch('/transactions/summary').catch(() => null),
-      apiFetch(
-        `/transactions/?page=${state.pagination.page}&per_page=${state.pagination.per_page}`
-      ).catch(() => ({ data: [], pagination: { total: 0 } })),
-      apiFetch('/budgets/').catch(() => []),
-      apiFetch(`/reports/monthly?year=${year}&month=${month}`).catch(() => null),
-      apiFetch(
-        `/reports/categories?start_date=${startDate}&end_date=${endDate}&transaction_type=expense`
-      ).catch(() => null),
-      apiFetch('/reports/trends?months=6').catch(() => null),
-    ]);
-
-    state.accounts = accountsData || [];
-    state.categories = categoriesData || [];
-    state.summary = summaryData;
-    state.transactions = transactionsPage?.data || [];
-    state.pagination.total = transactionsPage?.pagination?.total || 0;
-    state.budgets = budgetsData || [];
-    state.monthlyReport = monthlyRep;
-    state.categoryReport = catRep;
-    state.trendsReport = trendsRep;
-
-    populateFormSelects();
-  } catch (error) {
-    console.error('Failed to load application data:', error);
+async function loadAppData(live = false) {
+  const owner = state.user?.id;
+  if (!owner) return;
+  const version = ++loadVersion;
+  const filter = ++filterVersion;
+  const query = ledgerQuery();
+  const filtered = state.pagination.page !== 1 || query.includes('&search=') || query.includes('transaction_type=');
+  const data = await Promise.allSettled([
+    apiFetch('/accounts/'),
+    live && state.categories.length ? state.categories : apiFetch('/categories/'),
+    apiFetch('/transactions/summary'),
+    apiFetch(query),
+    apiFetch('/budgets/'),
+    filtered ? apiFetch('/transactions/?page=1&per_page=5') : null,
+  ]);
+  if (owner !== state.user?.id || version !== loadVersion) return;
+  const [accounts, categories, summary, page, budgets, latest] = data.map(result => result.value);
+  if (accounts) state.accounts = accounts;
+  if (categories) state.categories = categories;
+  if (summary) state.summary = summary;
+  if (page && filter === filterVersion) {
+    state.transactions = page.data || [];
+    state.pagination.total = page.pagination?.total || 0;
+  }
+  const recent = filtered ? latest : page;
+  if (recent?.data) state.latest = recent.data.slice(0,5);
+  if (budgets) state.budgets = budgets;
+  const selected = [...document.querySelectorAll('#txn-account, #txn-category, #budget-category')].map(el=>[el, el.value]);
+  populateFormSelects();
+  if (live) for (const [el,value] of selected) {
+    if ([...el.options].some(item => item.value === value)) el.value = value;
+  }
+  updateActivity();
+  invalidateInsights();
+  if (data.some(result => result.status === 'rejected')) {
+    if (!live) showToast('Some balances may be out of date. Retrying automatically.', 'error');
+    scheduleRefresh();
   }
 }
 
@@ -550,14 +583,14 @@ function populateFormSelects() {
     txnAccount.innerHTML = state.accounts
       .map((acc) => {
         const badge = getAccountBadgeLabel(acc).toUpperCase();
-        return `<option value="${acc.id}">${acc.name} (${badge})</option>`;
+        return `<option value="${acc.id}">${htmlText(acc.name)} (${badge})</option>`;
       })
       .join('');
   }
 
   if (txnCategory) {
     txnCategory.innerHTML = state.categories
-      .map((cat) => `<option value="${cat.id}">${cat.name}</option>`)
+      .map((cat) => `<option value="${cat.id}">${htmlText(cat.name)}</option>`)
       .join('');
   }
 
@@ -567,7 +600,7 @@ function populateFormSelects() {
     );
     const list = expenseCats.length > 0 ? expenseCats : state.categories;
     budgetCategory.innerHTML = list
-      .map((cat) => `<option value="${cat.id}">${cat.name}</option>`)
+      .map((cat) => `<option value="${cat.id}">${htmlText(cat.name)}</option>`)
       .join('');
   }
 }
@@ -598,7 +631,7 @@ function getGreetingTitle() {
 }
 
 function navigateToView(viewName) {
-  if (viewName !== 'parser') stopVoiceReply();
+  if (viewName !== 'parser') endConversationAudio();
   state.currentView = viewName;
   closeMobileSidebar();
 
@@ -672,7 +705,7 @@ function renderActiveView(viewName) {
       renderParserView();
       break;
     case 'reports':
-      renderReportsView();
+      showReports();
       break;
     case 'settings':
       break;
@@ -768,10 +801,10 @@ function renderDashboardView() {
 
   // Top 5 Recent Transactions
   const tbody = document.getElementById('dash-transactions-body');
-  if (state.transactions.length === 0) {
+  if ((state.latest || []).length === 0) {
     tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted py-4">No transactions yet. Click Log Transaction to record your first entry!</td></tr>`;
   } else {
-    tbody.innerHTML = state.transactions
+    tbody.innerHTML = (state.latest || [])
       .slice(0, 5)
       .map((txn) => {
         const acc = getTxnAccountName(txn);
@@ -786,9 +819,9 @@ function renderDashboardView() {
         return `
           <tr>
             <td data-label="Date">${formatDate(txn.transaction_date)}</td>
-            <td data-label="Description" class="font-medium">${txn.description || cat}</td>
-            <td data-label="Category"><span class="badge-tag">${cat}</span></td>
-            <td data-label="Account" class="text-secondary">${acc}</td>
+            <td data-label="Description" class="font-medium">${htmlText(privacyText(txn.description || cat))}</td>
+            <td data-label="Category"><span class="badge-tag">${htmlText(cat)}</span></td>
+            <td data-label="Account" class="text-secondary">${htmlText(acc)}</td>
             <td data-label="Amount" class="text-right ${amountClass} font-semibold">${displayAmt}</td>
           </tr>
         `;
@@ -821,7 +854,7 @@ function renderDashboardView() {
         return `
           <div class="budget-item">
             <div class="budget-info">
-              <span class="budget-name">${catName} <span class="badge" style="margin-left: 6px; font-size: 0.7rem;">${Math.round(percent)}%</span></span>
+              <span class="budget-name">${htmlText(catName)} <span class="badge" style="margin-left: 6px; font-size: 0.7rem;">${Math.round(percent)}%</span></span>
               <span class="budget-values">${
                 state.isMasked
                   ? '₵ •••• / ₵ ••••'
@@ -860,7 +893,7 @@ function renderAccountsView() {
           <div class="account-card ${providerClass}">
             <span class="account-type-tag">${badgeLabel}</span>
             <div>
-              <h4>${acc.name}</h4>
+              <h4>${htmlText(acc.name)}</h4>
             </div>
             <div>
               <span class="account-balance-amount">${
@@ -903,9 +936,9 @@ function renderTransactionsView() {
       return `
         <tr>
           <td data-label="Date">${formatDate(txn.transaction_date)}</td>
-          <td data-label="Description" class="font-medium">${txn.description || cat}</td>
-          <td data-label="Category"><span class="badge-tag">${cat}</span></td>
-          <td data-label="Account" class="text-secondary">${acc}</td>
+          <td data-label="Description" class="font-medium">${htmlText(privacyText(txn.description || cat))}</td>
+          <td data-label="Category"><span class="badge-tag">${htmlText(cat)}</span></td>
+          <td data-label="Account" class="text-secondary">${htmlText(acc)}</td>
           <td data-label="Type"><span class="badge-type ${txn.transaction_type}">${txn.transaction_type}</span></td>
           <td data-label="Amount" class="text-right ${amountClass} font-semibold">${
             state.isMasked
@@ -998,7 +1031,7 @@ function renderBudgetsView() {
         <div class="budget-item" style="padding-bottom: 14px; border-bottom: 1px solid var(--border-color);">
           <div class="budget-info" style="align-items: center;">
             <div>
-              <span class="budget-name">${catName}</span>
+              <span class="budget-name">${htmlText(catName)}</span>
               <span class="badge" style="margin-left: 8px;">${Math.round(percent)}%</span>
               <span style="display: block; font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">${
                 state.isMasked ? '₵ •••• left' : `${formatCedi(Math.max(0, remaining))} left`
@@ -1043,14 +1076,14 @@ function renderParserView() {
   const accountsOptions = state.accounts
     .map((a) => {
       const isMomo = getAccountKind(a) === 'momo';
-      return `<option value="${a.id}" ${isMomo ? 'selected' : ''}>${a.name} (${formatCedi(a.balance)})</option>`;
+      return `<option value="${a.id}" ${isMomo ? 'selected' : ''}>${htmlText(a.name)} (${formatCedi(a.balance)})</option>`;
     })
     .join('');
 
   const categoryOptions = state.categories
     .map((c) => {
       const isMatch = (c.name || '').toLowerCase() === (category_suggestion || '').toLowerCase();
-      return `<option value="${c.id}" ${isMatch ? 'selected' : ''}>${c.name}</option>`;
+      return `<option value="${c.id}" ${isMatch ? 'selected' : ''}>${htmlText(c.name)}</option>`;
     })
     .join('');
 
@@ -1081,7 +1114,7 @@ function renderParserView() {
 
       <div class="input-group">
         <label for="parsed-save-desc">Description / Counterparty</label>
-        <input type="text" id="parsed-save-desc" value="${description || 'MoMo SMS Alert'}" required>
+        <input type="text" id="parsed-save-desc" value="${htmlText(description || 'MoMo SMS Alert')}" required>
       </div>
 
       <div class="form-row">
@@ -1150,7 +1183,7 @@ function renderReportsView() {
         return `
           <div class="category-report-row">
             <div class="category-report-meta">
-              <span class="category-report-name">${c.name || c.category_name}</span>
+              <span class="category-report-name">${htmlText(c.name || c.category_name)}</span>
               <span class="category-report-percent">${
                 state.isMasked ? '₵ ••••' : formatCedi(c.amount || c.total)
               } (${pct.toFixed(1)}%)</span>
@@ -1181,7 +1214,7 @@ function renderReportsView() {
           return `
             <div style="margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border-color);">
               <div style="display: flex; justify-content: space-between; font-size: 0.82rem; margin-bottom: 4px;">
-                <strong>${label}</strong>
+                <strong>${htmlText(label)}</strong>
                 <span><span class="text-income">+${formatCedi(inc)}</span> · <span class="text-expense">-${formatCedi(exp)}</span></span>
               </div>
             </div>
@@ -1218,6 +1251,8 @@ function formatAssistantText(rawText) {
 }
 
 function appendAiMessage(role, text) {
+  const original = text;
+  text = privacyText(text);
   const box = document.getElementById('ai-messages-box');
   if (!box) return;
 
@@ -1253,6 +1288,7 @@ function appendAiMessage(role, text) {
     }
   `;
 
+  addMessageTools(meta, original, role);
   content.appendChild(bubble);
   content.appendChild(meta);
   wrapper.appendChild(avatar);
@@ -1311,10 +1347,13 @@ function stopVoiceReply() {
     replyAudio.removeAttribute('src');
     replyAudio = null;
   }
+  syncVoiceUI();
 }
 
 function setChatBusy(busy) {
-  document.querySelectorAll('#ai-send-btn, .quick-prompt-chip, #ai-receipt-input').forEach(el => {
+  document.getElementById('stop-reply').hidden = !busy;
+  document.getElementById('ai-send-btn').hidden = busy;
+  document.querySelectorAll('#ai-send-btn, .quick-prompt-chip, #ai-receipt-input, #threads, #new-chat, #pin-chat, #clear-ai-chat-btn').forEach(el => {
     el.disabled = busy;
   });
   document.getElementById('ai-chat-form').setAttribute('aria-busy', String(busy));
@@ -1350,16 +1389,19 @@ async function speakWebReply(reply) {
   stopVoiceReply();
   const controller = new AbortController();
   voiceRequest = controller;
+  syncVoiceUI();
   const timeout = setTimeout(() => controller.abort(), 30000);
   try {
     const tts = await apiFetch('/support/voice/synthesize', {
       method: 'POST', signal: controller.signal,
-      body: JSON.stringify({ text: reply.slice(0, 1000), voice_name: 'Kore' }),
+      body: JSON.stringify({ text: reply.slice(0, 1000), voice_persona: voicePersona() }),
     });
     if (voiceRequest !== controller || controller.signal.aborted) return;
     if (!tts?.audio_base64) throw new Error('Missing audio');
     const audio = new Audio(`data:${tts.audio_mime_type || 'audio/wav'};base64,${tts.audio_base64}`);
     replyAudio = audio;
+    syncVoiceUI();
+    audio.onerror = () => { if (replyAudio === audio) stopVoiceReply(); };
     audio.onended = () => { if (replyAudio === audio) stopVoiceReply(); };
     await audio.play();
   } catch {
@@ -1372,12 +1414,12 @@ async function speakWebReply(reply) {
   }
 }
 
-async function handleAiChatSubmit(e) {
+async function handleAiChatSubmit(e, spoken) {
   e?.preventDefault();
   if (chatRequest) return;
   const input = document.getElementById('ai-chat-input');
-  const staged = state.stagedReceipt;
-  const draft = input.value.trim();
+  const staged = spoken ? null : state.stagedReceipt;
+  const draft = spoken || input.value.trim();
   if (!draft && !staged) return;
   const text = draft || 'Please scan this receipt and extract the transaction details.';
   stopVoiceReply();
@@ -1385,21 +1427,27 @@ async function handleAiChatSubmit(e) {
   chatRequest = controller;
   const timeout = setTimeout(() => controller.abort(), 60000);
   const voiceToggle = document.getElementById('ai-autospeak-toggle');
-  const speak = voiceToggle.checked;
-  const history = [...state.aiMessages, { role: 'user', content: text }];
-  input.value = '';
-  discardReceipt();
+  const speakingSession = currentVoice;
+  const speak = voiceToggle.checked || speakingSession;
+  const history = [...state.aiMessages, { id: crypto.randomUUID(), role: 'user', content: text }];
+  if (!spoken) {
+    input.value = '';
+    if (speakingSession) { input.blur(); speakingSession.typing = false; pauseMicrophone(); }
+    discardReceipt();
+  }
   appendAiMessage('user', staged ? `📷 [Receipt Attached: ${staged.name}] ${text}` : text);
   setChatBusy(true);
+  syncVoiceUI();
   showAiTypingIndicator();
   try {
     const payload = {
-      messages: history.slice(-10),
+      messages: history.slice(-10).map(({role,content})=>({role,content})),
+      voice_persona: voicePersona(),
       support_type: 'general',
       user_name: state.user?.full_name || 'Chale',
       phone: state.user?.phone || undefined,
       language: state.aiLanguage,
-      auto_pilot: document.getElementById('ai-autopilot-toggle').checked,
+      auto_pilot: !spoken && !speakingSession && document.getElementById('ai-autopilot-toggle').checked,
       deep_audit: document.getElementById('ai-deepaudit-toggle').checked,
     };
     if (staged) {
@@ -1407,13 +1455,10 @@ async function handleAiChatSubmit(e) {
       payload.image_mime_type = staged.mime || 'image/jpeg';
       payload.messages[payload.messages.length - 1] = { role: 'user', content: text, image_mime_type: payload.image_mime_type };
     }
-    const res = await apiFetch('/support/chat', {
-      method: 'POST', signal: controller.signal, body: JSON.stringify(payload),
-    });
-    if (chatRequest !== controller) return;
+    const res = await streamAnswer(payload, controller);
+    if (chatRequest !== controller || controller.signal.aborted) return;
     const reply = res?.response?.trim();
     if (!reply) throw new Error('Empty response');
-    state.aiMessages = [...history, { role: 'model', content: reply }];
     removeAiTypingIndicator();
     const readable = reply.replace(/\[(?:ACTION:[^\]]+|ESCALATE_REQUIRED)\]/g, '')
       .replace(/\[(PROPOSED_TRANSACTION|AUTONOMOUS_TRANSACTION|PROPOSED_BUDGET):\s*(\{[\s\S]*?\})\]/g, (_, kind, raw) => {
@@ -1427,9 +1472,11 @@ async function handleAiChatSubmit(e) {
         } catch { return ''; }
       }).trim()
       || 'Review the details in CediSmart on your phone.';
+    state.aiMessages = [...history, { id: crypto.randomUUID(), role: 'model', content: readable }].slice(-200);
     appendAiMessage('assistant', readable);
-    void loadAppData().catch(() => {});
-    if (speak && voiceToggle.checked && !document.hidden && state.currentView === 'parser' &&
+    saveConversation();
+    if (speak && !state.isMasked && (speakingSession ? speakingSession === currentVoice && !speakingSession.quiet : voiceToggle.checked)
+        && !document.hidden && state.currentView === 'parser' &&
         document.getElementById('support-panel-chat').offsetWidth) void speakWebReply(readable);
   } catch {
     if (chatRequest !== controller) return;
@@ -1438,13 +1485,15 @@ async function handleAiChatSubmit(e) {
       state.stagedReceipt = staged;
       document.getElementById('ai-receipt-preview-bar').classList.remove('hidden');
     }
-    appendAiMessage('assistant', 'No reply received. Check your connection and ledger before retrying.');
+    appendAiMessage('assistant', controller.stopped ? 'Reply stopped. Check your ledger before resending.' : 'No reply received. Check your connection and ledger before retrying.');
   } finally {
     clearTimeout(timeout);
     if (chatRequest === controller) {
       chatRequest = null;
       removeAiTypingIndicator();
       setChatBusy(false);
+      syncVoiceUI();
+      applyThreads();
     }
   }
 }
@@ -1507,7 +1556,7 @@ async function commitParsedTransaction() {
     document.getElementById('parser-sms-input').value = '';
     renderParserView();
     await loadAppData();
-    navigateToView('dashboard');
+    if (state.user) navigateToView('dashboard');
   } catch (error) {
     showToast(`Failed to save: ${error.message}`, 'error');
   } finally {
@@ -1784,6 +1833,7 @@ async function handleGenerate503020() {
 }
 
 async function handleExportCSV() {
+  if (state.isMasked && !confirm('This file will contain visible amounts. Export it?')) return;
   if (state.transactions.length === 0) {
     showToast('No transactions to export.', 'error');
     return;
@@ -1870,7 +1920,7 @@ window.handleEditTransaction = function (txnId) {
         (a) =>
           `<option value="${a.id}" ${
             a.id === (txn.account_id || txn.account?.id) ? 'selected' : ''
-          }>${a.name} (${formatCedi(a.balance)})</option>`
+          }>${htmlText(a.name)} (${formatCedi(a.balance)})</option>`
       )
       .join('');
   }
@@ -1881,7 +1931,7 @@ window.handleEditTransaction = function (txnId) {
         (c) =>
           `<option value="${c.id}" ${
             c.id === (txn.category_id || txn.category?.id) ? 'selected' : ''
-          }>${c.name}</option>`
+          }>${htmlText(c.name)}</option>`
       )
       .join('');
   }
@@ -1986,7 +2036,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('app-container').classList.remove('hidden');
     await fetchUserProfile();
     await loadAppData();
-    navigateToView('dashboard');
+    if (state.user) navigateToView('dashboard');
   } else {
     document.getElementById('app-container').classList.add('hidden');
     document.getElementById('auth-container').classList.remove('hidden');
@@ -2075,9 +2125,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Privacy Balance Masking Toggle
   document.getElementById('mask-balance-btn')?.addEventListener('click', () => {
-    state.isMasked = !state.isMasked;
-    localStorage.setItem('cedismart_mask_balance', String(state.isMasked));
-    renderActiveView(state.currentView);
+    toggleAppPrivacy();
   });
 
   // 4. Modals Triggers
@@ -2166,6 +2214,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
 
+    if (document.querySelector('dialog[open]')) return;
     if (e.key === 'Escape') {
       document.querySelectorAll('.modal-wrapper.active').forEach((m) => m.classList.remove('active'));
       closeMobileSidebar();
@@ -2178,9 +2227,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       applyTheme(current === 'light' ? 'dark' : 'light');
     } else if (e.key === 'm' || e.key === 'M') {
       e.preventDefault();
-      state.isMasked = !state.isMasked;
-      localStorage.setItem('cedismart_mask_balance', String(state.isMasked));
-      renderActiveView(state.currentView);
+      toggleAppPrivacy();
     } else if (e.key === '1') {
       navigateToView('dashboard');
     } else if (e.key === '2') {
@@ -2205,7 +2252,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   supportTabs.forEach((pill) => {
     pill.addEventListener('click', () => {
       const tabKey = pill.getAttribute('data-support-tab');
-      if (tabKey !== 'chat') stopVoiceReply();
+      if (tabKey !== 'chat') endConversationAudio();
       supportTabs.forEach((p) => p.classList.remove('active'));
       pill.classList.add('active');
 
@@ -2232,13 +2279,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.getElementById('ai-autospeak-toggle')?.addEventListener('change', stopVoiceReply);
   document.addEventListener('visibilitychange', () => { if (document.hidden) stopVoiceReply(); });
-
-  // Clear Chat History
-  document.getElementById('clear-ai-chat-btn')?.addEventListener('click', () => {
-    if (!confirm('Clear chat conversation with Support?')) return;
-    resetSupportChat();
-    showToast('Support chat cleared.');
-  });
 
   // Quick Starter Prompts Chips
   document.querySelectorAll('.quick-prompt-chip').forEach((chip) => {
@@ -2400,16 +2440,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   const filterType = document.getElementById('txn-type-filter');
 
   const executeFilters = async () => {
-    const search = filterInput.value.trim();
-    const type = filterType.value;
     state.pagination.page = 1;
-
-    let query = `/transactions/?page=1&per_page=${state.pagination.per_page}`;
-    if (search) query += `&search=${encodeURIComponent(search)}`;
-    if (type) query += `&transaction_type=${type}`;
-
+    const version = ++filterVersion;
+    const owner = state.user?.id;
     try {
-      const transactionsPage = await apiFetch(query);
+      const transactionsPage = await apiFetch(ledgerQuery());
+      if (version !== filterVersion || owner !== state.user?.id) return;
       state.transactions = transactionsPage?.data || [];
       state.pagination.total = transactionsPage?.pagination?.total || 0;
       renderTransactionsView();
@@ -2418,6 +2454,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   };
 
-  filterInput?.addEventListener('input', executeFilters);
+  let debounce;
+  filterInput?.addEventListener('input', () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(executeFilters, 200);
+  });
   filterType?.addEventListener('change', executeFilters);
 });
