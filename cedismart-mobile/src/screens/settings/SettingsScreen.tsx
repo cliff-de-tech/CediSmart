@@ -31,7 +31,7 @@ import * as Sharing from 'expo-sharing';
 import { useProfilePhoto } from '../../hooks/useProfilePhoto';
 import NetInfo from '@react-native-community/netinfo';
 import { UpdateProgress, useUpdateProgress } from '../../components/shared/UpdateProgress';
-import { appVersion, checkForUpdates, updateMode } from '../../services/appUpdates';
+import { appVersion, performUpdateAction, updateMode } from '../../services/appUpdates';
 import { recoverOwnerLegacyQueue, useOfflineSync } from '../../hooks/useOfflineSync';
 import PINPad from '../../components/shared/PINPad';
 import apiClient, { setActiveTokens, clearActiveSession, profileDelete, profileGet } from '../../api/client';
@@ -350,13 +350,17 @@ const SettingsScreen = ({ navigation, route }: any) => {
   const [deletionError, setDeletionError] = useState('');
   const deletionController = useRef(createAccountDeletionController()).current;
 
-  const { progress, pending: isUpdatePending, active, checking, apkReady } = useUpdateProgress();
-  const updateBusy = isCheckingUpdate || active || checking;
+  const { progress, pending: isUpdatePending, active, checking, action } = useUpdateProgress();
+  const updateBusy = isCheckingUpdate || checking || !action.enabled;
   const handleCheckForUpdates = async () => {
     if (updateBusy) return;
+    if (action.label !== 'Check for Updates') {
+      void performUpdateAction(isUpdatePending);
+      return;
+    }
     setIsCheckingUpdate(true);
     try {
-      await checkForUpdates(isUpdatePending);
+      await performUpdateAction(isUpdatePending);
     } finally {
       setIsCheckingUpdate(false);
     }
@@ -2355,13 +2359,15 @@ const SettingsScreen = ({ navigation, route }: any) => {
               <SettingItem
                 icon={RefreshCw}
                 color={isDark ? '#4ade80' : '#0d631b'}
-                title={apkReady ? "Install Update" : "Check for Updates"}
-                value={updateBusy ? 'Checking for updates…' : apkReady ? 'Download saved · Tap to install' : `v${appVersion} · Tap to check`}
+                title="App update"
                 onPress={updateBusy ? undefined : handleCheckForUpdates}
               >
-                {progress && (active || !updateBusy) && (
-                  <UpdateProgress progress={progress} dark={isDark} busy={active} />
-                )}
+                {progress && <UpdateProgress progress={progress} dark={isDark} busy={active} />}
+                {!progress && <Text style={{ fontSize: 12, color: isDark ? '#b6cfc2' : '#4f675b' }}>Version {appVersion}</Text>}
+                <Text style={{ fontSize: 15, fontWeight: '700', marginTop: 4,
+                  color: updateBusy ? (isDark ? '#b6cfc2' : '#4f675b') : (isDark ? '#81edb5' : '#06674b') }}>
+                  {isCheckingUpdate || checking ? 'Checking for updates…' : action.label}
+                </Text>
               </SettingItem>
               <SettingItem icon={Sparkles} title="Release notes" value={appVersion} rightElement={<ActivityCenter releaseOnly />} />
               <SettingItem icon={Sparkles} title="Update Mode" value={updateMode} isLast />

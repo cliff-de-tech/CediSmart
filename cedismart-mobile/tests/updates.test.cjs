@@ -23,7 +23,7 @@ function load(file, mocks) {
 const apkContents = Buffer.alloc(200, 7);
 const apkDigest = crypto.createHash('sha256').update(apkContents).digest('hex');
 const asset = code => ({ name: 'CediSmart-' + code + '.apk', digest: 'sha256:' + apkDigest, state: 'uploaded' });
-function app({ channel = 'preview', installer, assets = [], offline = false, download, files = new Map(), storage = new Map(), contents = apkContents } = {}) {
+function app({ channel = 'preview', installer, assets = [], offline = false, download, files = new Map(), storage = new Map(), contents = apkContents, foreground = true } = {}) {
   const calls = [];
   const alerts = [];
   // Simulate the existing Kotlin verifier, not a trusted JS hash. A digest
@@ -37,11 +37,46 @@ function app({ channel = 'preview', installer, assets = [], offline = false, dow
     await installer.install(code, digest);
     return true;
   } };
+  // Mock SDK 58's modern native task: real Android uses on-disk byte
+  // offsets, Range, safe replacement on HTTP 200, and native file IO.
+  function makeTask(path, options, offset = 0) {
+    let pause, state = offset ? 'paused' : 'idle';
+    let done;
+    const start = async () => {
+      state = 'active';
+      calls.push(offset ? `resume:${offset}` : 'download');
+      const progress = ({ totalBytesWritten, totalBytesExpectedToWrite }) => {
+        if (state !== 'active') return;
+        files.set(path, Buffer.from(contents.subarray(0, totalBytesWritten)));
+        options.onProgress({ bytesWritten: totalBytesWritten, totalBytes: totalBytesExpectedToWrite });
+      };
+      done = Promise.race([
+        Promise.resolve().then(() => download ? download(progress, offset) : { status: offset ? 206 : 200 }),
+        new Promise(resolve => { pause = () => resolve(null); }),
+      ]).then(result => {
+        if (result === null) { state = 'paused'; return null; }
+        if (![200, 206].includes(result?.status)) { state = 'error'; throw Error('HTTP failure'); }
+        files.set(path, Buffer.from(contents));
+        state = 'completed';
+        return { uri: path };
+      });
+      return done;
+    };
+    return {
+      get state() { return state; }, downloadAsync: start, resumeAsync: start,
+      pauseAsync: async () => { pause(); await done; }, release: () => {},
+    };
+  }
+  class MockFile {
+    constructor(uri) { this.uri = uri; }
+    static createDownloadTask(_url, file, options) { return makeTask(file.uri, options); }
+  }
   const updates = load('appUpdates', {
     'react-native': {
       Alert: { alert: (...args) => alerts.push(args) },
       Linking: { openURL: url => calls.push(url) },
       Platform: { OS: 'android' },
+      AppState: { currentState: foreground ? 'active' : 'background' },
       NativeModules: { ApkInstaller: native },
     },
     'expo-updates': {
@@ -50,20 +85,14 @@ function app({ channel = 'preview', installer, assets = [], offline = false, dow
       fetchUpdateAsync: async () => { calls.push('fetch'); return { isNew: true }; },
       reloadAsync: async () => { calls.push('reload'); },
     },
+    'expo-file-system': { File: MockFile, DownloadTask: { fromSavable: (state, options) => makeTask(state.fileUri, options, Number(state.resumeData)) } },
     'expo-file-system/legacy': {
       cacheDirectory: 'file:///cache/',
       documentDirectory: 'file:///documents/',
       getInfoAsync: async uri => files.has(uri) ? { exists: true, isDirectory: false, size: files.get(uri).length } : { exists: false },
       deleteAsync: async uri => files.delete(uri),
       copyAsync: async ({ from, to }) => files.set(to, Buffer.from(files.get(from))),
-      createDownloadResumable: (url, file, options, progress) => ({
-        downloadAsync: async () => {
-          calls.push('download');
-          const result = await (download ? download(progress) : { status: 200 });
-          if (result?.status === 200) files.set(file, Buffer.from(contents));
-          return result;
-        },
-      }),
+      moveAsync: async ({ from, to }) => { files.set(to, files.get(from)); files.delete(from); },
     },
     'expo-constants': { default: {} },
     '@react-native-async-storage/async-storage': { default: {
@@ -77,7 +106,7 @@ function app({ channel = 'preview', installer, assets = [], offline = false, dow
       return { data: { assets } };
     } } },
   });
-  return { ...updates, calls, alerts, files, storage };
+  return { ...updates, calls, alerts, files, storage, setOffline: value => { offline = value; } };
 }
 
 test('only newer versioned APKs with a checksum on the fixed release are eligible', () => {
@@ -120,7 +149,7 @@ test('native download publishes progress globally, verifies before installer lau
   } });
   const unsubscribe = a.subscribeApkUpdateStatus(() => phases.push(a.getApkUpdateStatus().phase));
   await a.automaticUpdateCheck();
-  assert.equal(a.getApkUpdateStatus().phase, 'idle');
+  assert.equal(a.getApkUpdateStatus().phase, 'available');
   a.alerts[0][2][1].onPress();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(a.getApkUpdateStatus().phase, 'downloading');
@@ -170,11 +199,11 @@ test('native download error resets busy state and does not launch installer; ret
   await a.checkForUpdates(false);
   a.alerts[0][2][1].onPress();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(a.getApkUpdateStatus().phase, 'error');
+  assert.equal(a.getApkUpdateStatus().phase, 'interrupted');
   assert.equal(a.isApkUpdateBusy(a.getApkUpdateStatus()), false);
   assert.equal(installed, 0);
   await a.checkForUpdates(false);
-  a.alerts.findLast(alert => alert[0] === 'Android update available')[2][1].onPress();
+  a.alerts.findLast(alert => alert[0] === 'Android update paused')[2][1].onPress();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(a.getApkUpdateStatus().phase, 'installer-opened');
   assert.equal(installed, 1);
@@ -187,8 +216,8 @@ test('installation permission and external browser handoff are not marked as act
   await permission.checkForUpdates(false);
   permission.alerts[0][2][1].onPress();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(permission.getApkUpdateStatus().phase, 'permission');
-  assert.deepEqual(permission.calls, ['release']);
+  assert.equal(permission.getApkUpdateStatus().phase, 'ready');
+  assert.deepEqual(permission.calls, ['release', 'download']);
   const browser = app({ assets: [asset(4)] });
   await browser.checkForUpdates(false);
   browser.alerts[0][2][1].onPress();
@@ -281,7 +310,7 @@ test('a truncated download is rejected before native verification', async () => 
     versionCode: 4, requestInstallPermission: async () => true, install: async () => assert.fail('Invalid APK'),
   } });
   await a.checkForUpdates(false); press(a); await flush();
-  assert.equal(a.getApkUpdateStatus().phase, 'error');
+  assert.equal(a.getApkUpdateStatus().phase, 'interrupted');
   assert.equal(a.files.has(savedPath), false);
   assert.equal(a.storage.has('apk_downloaded_v1'), false);
 });
@@ -361,6 +390,128 @@ test('pending compatible OTA is offered before a newer APK', async () => {
   await a.checkForUpdates(true);
   assert.deepEqual(a.calls, []);
   assert.equal(a.alerts.at(-1)[0], 'Update ready');
+});
+
+const partialPath = 'file:///documents/cedismart-partial-update.apk';
+const knownAsset = code => ({ ...asset(code), size: apkContents.length });
+const noInstall = { versionCode: 4, requestInstallPermission: async () => true, install: async () => assert.fail('Unexpected installer launch') };
+
+test('explicit pause commits progress before stopping and survives reopening, then resumes from actual disk bytes', async () => {
+  let progress;
+  const files = new Map(), storage = new Map();
+  const first = app({ files, storage, assets: [knownAsset(5)], installer: noInstall,
+    download: report => { progress = report; return new Promise(() => {}); } });
+  await first.automaticUpdateCheck();
+  press(first); await flush();
+  progress({ totalBytesWritten: 83, totalBytesExpectedToWrite: 200 });
+  assert.equal(first.updateAction(first.getApkUpdateStatus(), false, false).label, 'Pause Download');
+  await first.performUpdateAction(false); await flush();
+  assert.equal(first.getApkUpdateStatus().phase, 'paused');
+  assert.equal(files.get(partialPath).length, 83);
+  assert.equal(JSON.parse(storage.get('apk_transfer_v1')).paused, true);
+  const restarted = app({ files, storage, assets: [knownAsset(5)], installer: noInstall, foreground: false });
+  await restarted.automaticUpdateCheck(); await flush();
+  assert.equal(restarted.getApkUpdateStatus().phase, 'paused');
+  assert.equal(restarted.getApkUpdateStatus().bytesWritten, 83);
+  await restarted.retryInterruptedUpdate();
+  assert.equal(restarted.calls.filter(c => c.startsWith('resume')).length, 0);
+  assert.equal(restarted.updateAction(restarted.getApkUpdateStatus(), false, false).label, 'Resume Download');
+  await restarted.performUpdateAction(false);
+  assert.ok(restarted.calls.includes('resume:83'));
+  assert.equal(restarted.getApkUpdateStatus().phase, 'ready');
+  assert.equal(files.get(savedPath).length, 200);
+  assert.equal(storage.has('apk_transfer_v1'), false);
+});
+
+test('network loss preserves bytes and reconnect automatically resumes, but never opens the installer', async () => {
+  let count = 0;
+  const a = app({ assets: [knownAsset(5)], installer: noInstall, download: (progress, offset) => {
+    if (++count === 1) {
+      progress({ totalBytesWritten: 61, totalBytesExpectedToWrite: 200 });
+      return Promise.reject(new Error('Connection lost'));
+    }
+    assert.equal(offset, 61);
+    return { status: 206 };
+  } });
+  await a.automaticUpdateCheck(); press(a); await flush();
+  assert.equal(a.getApkUpdateStatus().phase, 'interrupted');
+  assert.equal(a.files.get(partialPath).length, 61);
+  a.setOffline(true);
+  await a.retryInterruptedUpdate(); await flush();
+  assert.equal(count, 1);
+  a.setOffline(false);
+  await Promise.all([a.retryInterruptedUpdate(), a.retryInterruptedUpdate()]); await flush();
+  assert.equal(count, 2);
+  assert.equal(a.getApkUpdateStatus().phase, 'ready');
+  assert.equal(a.updateAction(a.getApkUpdateStatus(), false, false).label, 'Install Update');
+});
+
+test('process death without a pause recovers from persisted identity and actual partial file length', async () => {
+  const files = new Map(), storage = new Map();
+  let report;
+  const first = app({ files, storage, assets: [knownAsset(5)], installer: noInstall,
+    download: progress => { report = progress; return new Promise(() => {}); } });
+  await first.automaticUpdateCheck(); press(first); await flush();
+  report({ totalBytesWritten: 122, totalBytesExpectedToWrite: 200 });
+  assert.equal(JSON.parse(storage.get('apk_transfer_v1')).paused, false);
+  const reopened = app({ files, storage, assets: [knownAsset(5)], installer: noInstall });
+  await reopened.automaticUpdateCheck(); await flush();
+  assert.deepEqual(reopened.calls, ['release', 'resume:122']);
+  assert.equal(reopened.getApkUpdateStatus().phase, 'ready');
+});
+
+test('completed partial after process death becomes ready offline without fetching bytes or launching installer', async () => {
+  const files = new Map([[partialPath, Buffer.from(apkContents)]]);
+  const a = app({ files, offline: true, installer: noInstall });
+  const apk = a.newerApk([knownAsset(5)], 4);
+  a.storage.set('apk_transfer_v1', JSON.stringify({ apk, paused: false }));
+  await a.automaticUpdateCheck();
+  assert.equal(a.getApkUpdateStatus().phase, 'ready');
+  assert.equal(files.has(partialPath), false);
+  assert.deepEqual(files.get(savedPath), apkContents);
+  assert.deepEqual(a.calls, ['release']);
+});
+
+test('newer or changed release never resumes bytes belonging to another asset', async () => {
+  for (const assets of [[knownAsset(6)], [{...knownAsset(5), digest: 'sha256:' + 'a'.repeat(64)}], []]) {
+    const a = app({ assets, installer: noInstall });
+    a.storage.set('apk_transfer_v1', JSON.stringify({ apk: a.newerApk([knownAsset(5)], 4), paused: false }));
+    a.files.set(partialPath, Buffer.alloc(70));
+    await a.automaticUpdateCheck(); await flush();
+    assert.equal(a.files.has(partialPath), false);
+    assert.equal(a.storage.has('apk_transfer_v1'), false);
+    assert.deepEqual(a.calls, ['release']);
+  }
+});
+
+test('a foreground download can open Android approval once; leaving the app before completion keeps the candidate ready', async () => {
+  const files = new Map(); let installs = 0;
+  const installer = { versionCode: 4, requestInstallPermission: async () => true, install: async () => { installs++; } };
+  const a = app({ files, assets: [knownAsset(5)], installer, foreground: false });
+  await a.automaticUpdateCheck(); press(a); await flush();
+  assert.equal(a.getApkUpdateStatus().phase, 'ready');
+  assert.equal(installs, 0);
+  const restarted = app({ files, storage: a.storage, assets: [knownAsset(5)], installer });
+  await restarted.automaticUpdateCheck();
+  await restarted.performUpdateAction(false);
+  assert.equal(installs, 1);
+  assert.equal(restarted.calls.includes('download'), false);
+  await restarted.performUpdateAction(false);
+  assert.equal(installs, 2, 'cancelled Android confirmation may be reopened without redownload');
+});
+
+test('unknown-size or oversized partial is never guessed at and OTA restart is not forced mid-download', async () => {
+  const a = app({ assets: [knownAsset(5)], installer: noInstall, foreground: false });
+  a.storage.set('apk_transfer_v1', JSON.stringify({ apk: a.newerApk([knownAsset(5)], 4), paused: true }));
+  a.files.set(partialPath, Buffer.alloc(201));
+  await a.automaticUpdateCheck();
+  assert.equal(a.getApkUpdateStatus().bytesWritten, 0);
+  await a.performUpdateAction(false);
+  assert.ok(a.calls.includes('download'));
+  assert.equal(a.calls.some(c => c.startsWith('resume:')), false);
+  const status = {phase:'downloading', percent:50, bytesWritten:100, bytesExpected:200, build:5};
+  assert.equal(a.updateAction(status, true, false).label, 'Pause Download');
+  assert.equal(a.updateAction({...status, phase:'paused'}, true, false).label, 'Restart to Update');
 });
 
 test('native installer keeps digest, package, version and certificate checks ahead of Android intent', () => {

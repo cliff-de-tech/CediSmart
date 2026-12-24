@@ -1,7 +1,7 @@
 import React, { useSyncExternalStore } from 'react';
-import { ActivityIndicator, Text, View } from 'react-native';
+import { ActivityIndicator, Text, TouchableOpacity, View } from 'react-native';
 import { useUpdates } from 'expo-updates';
-import { getApkUpdateStatus, isApkUpdateBusy, subscribeApkUpdateStatus, updateProgress } from '../../services/appUpdates';
+import { getApkUpdateStatus, isApkUpdateBusy, performUpdateAction, subscribeApkUpdateStatus, updateAction, updateProgress } from '../../services/appUpdates';
 
 export function useUpdateProgress() {
   const ota = useUpdates();
@@ -11,7 +11,8 @@ export function useUpdateProgress() {
     active: ota.isDownloading || isApkUpdateBusy(apk),
     checking: ota.isChecking,
     pending: ota.isUpdatePending,
-    apkReady: apk.phase === 'ready' || apk.phase === 'installer-opened',
+    action: updateAction(apk, ota.isUpdatePending, ota.isDownloading),
+    showBanner: ['downloading', 'pausing', 'paused', 'interrupted', 'verifying', 'ready', 'installer-opened'].includes(apk.phase) || ota.isDownloading || ota.isUpdatePending,
   };
 }
 
@@ -41,12 +42,16 @@ export function UpdateProgress({ progress, dark, busy }: {
 }
 
 export function DownloadBanner() {
-  const { active, progress } = useUpdateProgress();
-  if (!active || !progress) return null;
+  const { active, progress, action, pending, showBanner, checking } = useUpdateProgress();
+  if (!showBanner || !progress) return null;
   return (
-    <View pointerEvents="none" style={{ width: '100%', maxWidth: 360, paddingHorizontal: 16,
+    <View style={{ width: '100%', maxWidth: 360, paddingHorizontal: 16,
       paddingVertical: 12, backgroundColor: '#073d33', borderRadius: 18, marginBottom: 8 }}>
-      <UpdateProgress progress={progress} dark busy />
+      <UpdateProgress progress={progress} dark busy={active} />
+      {action.enabled && !checking && <TouchableOpacity accessibilityRole="button" accessibilityLabel={action.label}
+        onPress={() => void performUpdateAction(pending)} style={{ minHeight: 44, justifyContent: 'center', alignItems: 'center', marginTop: 4 }}>
+        <Text style={{ color: '#a5f3c4', fontWeight: '700', fontSize: 14 }}>{action.label}</Text>
+      </TouchableOpacity>}
     </View>
   );
 }

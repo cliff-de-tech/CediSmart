@@ -1,8 +1,9 @@
 import { useAccountSync } from './src/services/accountSync';
-import { automaticUpdateCheck } from './src/services/appUpdates';
+import { automaticUpdateCheck, retryInterruptedUpdate } from './src/services/appUpdates';
 import { useWalletSync } from './src/hooks/useWalletSync';
 import React, { useEffect } from 'react';
 import { AppState } from 'react-native';
+import NetInfo from '@react-native-community/netinfo';
 import { AccessibilityPreferencesProvider } from './src/providers/AccessibilityPreferences';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -93,10 +94,17 @@ export default function App() {
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         void automaticUpdateCheck();
+        void retryInterruptedUpdate();
         void apiClient.get('/health', { timeout: 15000 }).catch(() => {});
       }
     });
-    return () => sub.remove();
+    let wasReachable = false;
+    const unsubscribeNetwork = NetInfo.addEventListener(network => {
+      const reachable = network.isConnected === true && network.isInternetReachable === true;
+      if (reachable && !wasReachable) void retryInterruptedUpdate();
+      wasReachable = reachable;
+    });
+    return () => { sub.remove(); unsubscribeNetwork(); };
   }, []);
 
   return (
