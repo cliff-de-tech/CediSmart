@@ -8,7 +8,7 @@ import { GlassSheetBackground } from '../../components/glass/GlassSheetBackgroun
 import { GlassSurface } from '../../components/glass/GlassSurface';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useGlassTabBarMetrics } from '../../components/glass/useGlassTabBarMetrics';
-import { View, Text, TouchableOpacity, ScrollView, Switch, Alert, TextInput, KeyboardAvoidingView, Platform, Modal, Image, ActivityIndicator, Dimensions, StyleSheet, Keyboard, TouchableWithoutFeedback, type LayoutChangeEvent } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView, Switch, Alert, TextInput, KeyboardAvoidingView, Platform, Modal, Image, ActivityIndicator, Dimensions, StyleSheet, Keyboard, TouchableWithoutFeedback, Linking, NativeModules, type LayoutChangeEvent } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -2072,10 +2072,28 @@ const SettingsScreen = ({ navigation, route }: any) => {
           )}
 
           {/* Notifications Section */}
-          {matchesSearch('notifications', 'sms', 'alerts', 'reminders', 'budget', 'warning', 'threshold') && (
+          {matchesSearch('notifications', 'sms', 'alerts', 'reminders', 'budget', 'warning', 'threshold', 'wallet sync', 'pop-ups', 'sound') && (
           <View onLayout={recordSection('notifications')} className="mt-4">
             <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Notifications</Text>
             <SettingsGroup>
+              {Platform.OS === 'android' && NativeModules.MomoSyncModule && (
+                <SettingItem
+                  icon={Bell}
+                  title="Wallet sync notifications"
+                  value="Manage pop-ups and sound"
+                  onPress={async () => {
+                    try {
+                      if (NativeModules.MomoSyncModule.openWalletNotificationSettings) {
+                        await NativeModules.MomoSyncModule.openWalletNotificationSettings();
+                      } else {
+                        await Linking.openSettings();
+                      }
+                    } catch {
+                      await Linking.openSettings().catch(() => Alert.alert('Open Settings', 'Go to Android Settings → Apps → CediSmart → Notifications.'));
+                    }
+                  }}
+                />
+              )}
               <SettingItem
                 icon={Bell}
                 title="SMS Alert Reminders"

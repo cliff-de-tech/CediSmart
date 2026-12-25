@@ -1,15 +1,11 @@
 package com.cedismart.app
 
 import android.Manifest
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.provider.Telephony
-import androidx.core.app.NotificationCompat
 import androidx.work.*
 import java.net.HttpURLConnection
 import java.net.URL
@@ -18,21 +14,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
-private fun report(context: Context, message: String) {
+private fun report(context: Context, message: String, synced: Boolean = false) {
     // The marker changes even for two consecutive successful transactions.
     SyncStorage.prefs(context).edit().putString("status", message)
         .putLong("statusTime", System.currentTimeMillis()).apply()
-    if (Build.VERSION.SDK_INT >= 33 &&
-        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
-    val manager = context.getSystemService(NotificationManager::class.java)
-    val channel = "wallet-sync"
-    if (Build.VERSION.SDK_INT >= 26) {
-        manager.createNotificationChannel(NotificationChannel(channel, "Wallet sync", NotificationManager.IMPORTANCE_DEFAULT))
-    }
-    manager.notify(1201, NotificationCompat.Builder(context, channel)
-        .setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("CediSmart wallet sync")
-        .setContentText(message).setStyle(NotificationCompat.BigTextStyle().bigText(message))
-        .setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build())
+    WalletNotifications.post(context, message, synced)
 }
 
 class SmsReceiver : BroadcastReceiver() {
@@ -143,7 +129,7 @@ class SmsWorker(context: Context, params: WorkerParameters) : Worker(context, pa
                 409 -> "Wallet transaction already recorded."
                 422 -> "Unrecognized wallet alert. Review the SMS in your inbox."
                 else -> "Wallet alert rejected ($status). Review the SMS in your inbox."
-            })
+            }, synced = status in 200..299)
         }
         if (blocked) {
             report(context, "Wallet alert saved. Link one matching wallet in Accounts.")

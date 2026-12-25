@@ -2,7 +2,7 @@
   "expo": {
     "name": "CediSmart",
     "slug": "cedismart",
-    "version": "2.2.0",
+    "version": "2.2.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -18,7 +18,7 @@
     },
     "android": {
       "package": "com.cedismart.app",
-      "versionCode": 5,
+      "versionCode": 6,
       "permissions": ["RECORD_AUDIO"],
       "adaptiveIcon": {
         "backgroundColor": "#0d631b",
@@ -40,6 +40,14 @@
     },
     "plugins": [
       "expo-updates",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#0d631b",
+          "defaultChannel": "default"
+        }
+      ],
       [
         "@howincodes/expo-dynamic-app-icon",
         {

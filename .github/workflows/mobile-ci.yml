@@ -36,8 +36,13 @@ jobs:
           npx expo prebuild --platform android --no-install
           grep -q 'add(MomoSyncPackage())' android/app/src/main/java/com/cedismart/app/MainApplication.kt
           grep -q 'REQUEST_INSTALL_PACKAGES' android/app/src/main/AndroidManifest.xml
+          test -f android/app/src/main/res/drawable-mdpi/notification_icon.png
+          grep -q 'expo.modules.notifications.default_notification_icon' android/app/src/main/AndroidManifest.xml
+          grep -q 'R.drawable.notification_icon' android/app/src/main/java/com/cedismart/app/WalletNotifications.kt
       - name: Verify production excludes the APK installer
         run: |
           npx expo prebuild --clean --platform android --no-install
           test ! -f android/app/src/main/java/com/cedismart/app/ApkInstaller.kt
+          test -f android/app/src/main/res/drawable-mdpi/notification_icon.png
+          grep -q 'expo.modules.notifications.default_notification_icon' android/app/src/main/AndroidManifest.xml
           if grep -q 'REQUEST_INSTALL_PACKAGES' android/app/src/main/AndroidManifest.xml; then exit 1; fi

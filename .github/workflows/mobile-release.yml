@@ -83,6 +83,9 @@ jobs:
           "$tools/apksigner" verify "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep -q "^package: name='com.cedismart.app' versionCode='$code' versionName='$version'" "$RUNNER_TEMP/badging.txt"
+          grep -q 'android.permission.POST_NOTIFICATIONS' "$RUNNER_TEMP/badging.txt"
+          "$tools/aapt" dump resources "$apk" > "$RUNNER_TEMP/resources.txt"
+          grep -q 'drawable/notification_icon' "$RUNNER_TEMP/resources.txt"
           if gh release view android-preview --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload android-preview "$apk" --repo "$GITHUB_REPOSITORY"
           else

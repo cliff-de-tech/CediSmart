@@ -111,6 +111,16 @@ class MomoSyncModule(private val context: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun openWalletNotificationSettings(promise: Promise) {
+        try {
+            WalletNotifications.openSettings(context)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("NOTIFICATION_SETTINGS", "Could not open Android notification settings.", e)
+        }
+    }
+
+    @ReactMethod
     fun getStatus(promise: Promise) = promise.resolve(prefs.getString("status", null))
 
     @ReactMethod
