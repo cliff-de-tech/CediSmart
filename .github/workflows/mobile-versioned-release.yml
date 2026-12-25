@@ -1,0 +1,103 @@
+name: Publish versioned Android preview
+
+on:
+  workflow_run:
+    workflows: ["CediSmart Android release"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Successful signed Android preview build run ID
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency: cedismart-versioned-android-preview
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_RUN: ${{ github.event.workflow_run.id || inputs.source_run_id }}
+    steps:
+      - name: Verify source build and publish the exact signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .conclusion == "success" and .event == "workflow_dispatch" and
+            .head_branch == "main" and .head_repository.full_name == $repo and
+            .path == ".github/workflows/mobile-release.yml"
+          ' <<< "$run" >/dev/null
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs")
+          if ! jq -e '[.jobs[].steps[] | select(.name == "Publish versioned APK to the Android preview prerelease" and .conclusion == "success")] | length == 1' <<< "$jobs" >/dev/null; then
+            echo "No new signed APK in this run (OTA or skipped build)."
+            [[ "$GITHUB_EVENT_NAME" == workflow_run ]] && exit 0
+            exit 1
+          fi
+          sha=$(jq -er .head_sha <<< "$run")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/contents/cedismart-mobile/app.json?ref=$sha" --jq .content | base64 -d > "$RUNNER_TEMP/app.json"
+          version=$(jq -er '.expo.version' "$RUNNER_TEMP/app.json")
+          code=$(jq -er '.expo.android.versionCode' "$RUNNER_TEMP/app.json")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$code" =~ ^[0-9]+$ ]]
+          tag="v$version"
+          apk="CediSmart-$code.apk"
+          preview=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/android-preview")
+          digest=$(jq -er --arg apk "$apk" '.assets[] | select(.name == $apk and .state == "uploaded") | .digest' <<< "$preview")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh release download android-preview --repo "$GITHUB_REPOSITORY" --pattern "$apk" --dir "$RUNNER_TEMP"
+          file="$RUNNER_TEMP/$apk"
+          test "$digest" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify "$file"
+          "$tools/aapt" dump badging "$file" > "$RUNNER_TEMP/badging.txt"
+          grep -q "^package: name='com.cedismart.app' versionCode='$code' versionName='$version'" "$RUNNER_TEMP/badging.txt"
+          # Never overwrite an existing version tag or asset with different content.
+          verify_release() {
+            local release
+            release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")
+            jq -e --arg apk "$apk" --arg digest "$digest" '
+              .draft == false and .prerelease == true and
+              ([.assets[] | select(.name == $apk and .digest == $digest and .state == "uploaded")] | length == 1)
+            ' <<< "$release" >/dev/null
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$sha"
+          }
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            verify_release
+            echo "$tag already contains the verified APK."
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/contents/cedismart-mobile/src/components/shared/ActivityCenter.tsx?ref=$sha" --jq .content | base64 -d > "$RUNNER_TEMP/activity.tsx"
+          python3 - "$version" "$code" "$digest" "$RUNNER_TEMP/activity.tsx" "$RUNNER_TEMP/release.md" <<'PY'
+          import re, sys
+          from pathlib import Path
+          version, code, digest, source, dest = sys.argv[1:]
+          data = Path(source).read_text().split("const changes = [",1)[1].split("\n];",1)[0]
+          rows = re.findall(r"^\s*\['((?:\\.|[^'\\])*)',\s*'((?:\\.|[^'\\])*)'\],?\s*$", data, re.M)
+          if not rows:
+              raise SystemExit("Missing in-app release notes")
+          lines = [f"## CediSmart {version} · Android build {code}", "",
+                   "Signed Android preview for direct installation. This is a preview, not a Google Play release.",
+                   "", "### What's new", ""]
+          lines.extend(f"- **{title}**: {body}" for title,body in rows)
+          lines.extend(["", "### Install or update", "",
+                        f"Download `CediSmart-{code}.apk` from Assets below. Existing users should install over the previous signed version, without uninstalling first.",
+                        "Allow installation from your download source if Android prompts.",
+                        "", f"SHA-256: `{digest.removeprefix('sha256:')}`"])
+          Path(dest).write_text("\n".join(lines)+"\n")
+          PY
+          gh release create "$tag" "$file" --repo "$GITHUB_REPOSITORY" --target "$sha" \
+            --prerelease --title "CediSmart v$version (Android preview)" --notes-file "$RUNNER_TEMP/release.md"
+          verify_release
