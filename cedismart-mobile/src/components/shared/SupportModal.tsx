@@ -540,6 +540,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const mounted = useRef(true);
   const request = useRef<AbortController | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [chatAudioLevel, setChatAudioLevel] = useState(0);
+  const [chatVoicePlaying, setChatVoicePlaying] = useState(false);
   const speech = useRef<AbortController | null>(null);
   const voiceOpen = useRef(false);
   const readAloud = useRef(false);
@@ -547,7 +549,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     if (!speech.current) return;
     speech.current.abort();
     speech.current = null;
-    if (mounted.current) setPlayingId(null);
+    if (mounted.current) { setPlayingId(null); setChatAudioLevel(0); setChatVoicePlaying(false); }
     void voiceService.stop();
   }, []);
   useEffect(() => {
@@ -1422,6 +1424,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
       if (speech.current !== controller || !mounted.current) return;
       speech.current = null;
       setPlayingId(null);
+      setChatAudioLevel(0);
+      setChatVoicePlaying(false);
       if (failed && manual) Alert.alert('Audio unavailable', 'Please try again in a moment.');
     };
     try {
@@ -1432,7 +1436,11 @@ const SupportConversation: React.FC<SupportModalProps> = ({
       }, { timeout: VOICE_SYNTHESIS_TIMEOUT_MS, signal: controller.signal });
       if (controller.signal.aborted) return;
       if (!res.data?.audio_base64) return finish(true);
-      await voiceService.speakNeural(res.data.audio_base64, undefined, () => finish(false), () => finish(true));
+      await voiceService.speakNeural(res.data.audio_base64, () => {
+        if (speech.current === controller && mounted.current) setChatVoicePlaying(true);
+      }, () => finish(false), () => finish(true), { onAudioLevel: value => {
+        if (speech.current === controller && mounted.current) setChatAudioLevel(value);
+      } });
     } catch {
       finish(true);
     }
@@ -1940,7 +1948,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
               style={{...circle(48,colors.surface), ...lift, marginTop:5}} accessibilityRole="button" accessibilityLabel="Open chat history">
               <AlignLeft size={23} color={colors.text}/>
             </TouchableOpacity>
-            <AssistantButton colors={colors} persona={voicePersona} motion={chatMutation.isPending?'thinking':playingId?'speaking':'idle'}
+            <AssistantButton colors={colors} persona={voicePersona} motion={!visible || showVoiceModal ? 'still' : chatVoicePlaying ? 'speaking' : chatMutation.isPending || speech.current ? 'thinking' : 'idle'} level={chatAudioLevel}
               size={compactHeader ? 42 : 84} onOpen={()=>{Keyboard.dismiss();setPicker(true)}} onSelect={handleSelectPersona}/>
             <TouchableOpacity onPress={openVoice} disabled={!isHistoryLoaded || chatMutation.isPending || dictating}
               style={{...circle(48,colors.surface), ...lift, marginTop:5,opacity:(chatMutation.isPending || dictating) ? 0.45 : 1}} accessibilityRole="button" accessibilityLabel="Call assistant">

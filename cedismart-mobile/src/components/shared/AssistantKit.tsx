@@ -1,18 +1,13 @@
 import React, { useRef, useState, useEffect } from 'react';
 import {
-  AccessibilityInfo,
   Animated,
-  AppState,
-  Easing,
-  Image,
   PanResponder,
   Pressable,
   View,
   Text,
   StyleSheet,
 } from 'react-native';
-import Svg, { Ellipse, Path, Defs, LinearGradient, Stop } from 'react-native-svg';
-import { mascotFaces, mascotMotion } from '../../services/mascotMotion';
+import { ArticulatedMascot } from './ArticulatedMascot';
 import { BlurView } from 'expo-blur';
 import { Check, ChevronDown } from 'lucide-react-native';
 import { assistants, VoicePersona, VOICE_PERSONAS, durationLabel } from '../../services/assistant';
@@ -61,113 +56,7 @@ export function CallTimer({ since, color }: { since: number; color: string }) {
   );
 }
 
-export function Mascot({
-  persona,
-  size,
-  motion = 'still',
-  level = 0,
-}: {
-  persona: VoicePersona;
-  size: number;
-  motion?: string;
-  level?: number;
-}) {
-  const index = Math.max(0, assistants.indexOf(persona));
-  const face = mascotFaces[index];
-  const bounce = useRef(new Animated.Value(0)).current;
-  const blink = useRef(new Animated.Value(0)).current;
-  const energy = useRef(new Animated.Value(1)).current;
-  const [reduce, setReduce] = useState(true);
-  const [foreground, setForeground] = useState(AppState.currentState === 'active');
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', state => setForeground(state === 'active'));
-    return () => sub.remove();
-  }, []);
-  useEffect(() => {
-    if (motion === 'still') return;
-    let mounted = true;
-    AccessibilityInfo.isReduceMotionEnabled().then(v => {
-      if (mounted) setReduce(v);
-    }).catch(() => {});
-    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduce);
-    return () => { mounted = false; sub.remove(); };
-  }, [motion === 'still']);
-  const animate = foreground && !reduce && ['idle', 'listening', 'thinking', 'speaking'].includes(motion);
-  const state = mascotMotion(motion, level, !animate, index);
-  const movement = mascotMotion(motion, 0, !animate, index);
-  useEffect(() => {
-    if (!animate) { bounce.setValue(0); blink.setValue(0); return; }
-    const loop = Animated.loop(Animated.sequence([
-      Animated.timing(bounce, { toValue: 1, duration: movement.duration, easing: Easing.inOut(Easing.sin), useNativeDriver: true, isInteraction: false }),
-      Animated.timing(bounce, { toValue: 0, duration: movement.duration, easing: Easing.inOut(Easing.sin), useNativeDriver: true, isInteraction: false }),
-    ]));
-    // Blinks have a distinct, short asymmetric cadence; stop immediately when backgrounded.
-    const eyes = Animated.loop(Animated.sequence([
-      Animated.delay(Math.round(2500 * face.tempo)),
-      Animated.timing(blink, { toValue: 1, duration: 85, useNativeDriver: true, isInteraction: false }),
-      Animated.delay(70),
-      Animated.timing(blink, { toValue: 0, duration: 110, useNativeDriver: true, isInteraction: false }),
-      Animated.delay(Math.round(1300 * face.tempo)),
-    ]));
-    loop.start(); eyes.start();
-    return () => { loop.stop(); eyes.stop(); bounce.setValue(0); blink.setValue(0); };
-  }, [animate, movement.duration, face.tempo, bounce, blink]);
-  useEffect(() => {
-    const pulse = Animated.timing(energy, { toValue: state.scale, duration: 110, useNativeDriver: true, isInteraction: false });
-    if (animate) pulse.start(); else energy.setValue(1);
-    return () => pulse.stop();
-  }, [state.scale, animate, energy]);
-  const [mouthX, mouthY] = face.mouth;
-  const opening = state.mouth;
-  return (
-    <View pointerEvents="none" style={{ width: size, height: size, overflow: 'visible' }}>
-      <Animated.View
-        style={{
-          width: size, height: size, overflow: 'hidden',
-          transform: [
-            { translateY: bounce.interpolate({ inputRange: [0, 1], outputRange: [0, -size * movement.travel] }) },
-            { rotate: bounce.interpolate({ inputRange: [0, 1], outputRange: ['0deg', movement.tilt + 'deg'] }) },
-            { scale: energy },
-          ],
-        }}
-      >
-        <Image source={require('../../assets/assistants.png')} resizeMode="stretch"
-          style={{ width: size * 3, height: size, left: -index * size }} />
-        {animate && (
-          <Animated.View style={[StyleSheet.absoluteFill, { opacity: blink }]}>
-            <Svg width={size} height={size} viewBox="0 0 1000 1000">
-              <Defs><LinearGradient id="lidGold" x1="0%" y1="0%" x2="0%" y2="100%"><Stop offset="0" stopColor="#fdc84a"/><Stop offset="1" stopColor={face.gold}/></LinearGradient></Defs>
-              {face.eyes.map(([x,y], i) => (
-                <React.Fragment key={i}>
-                  <Ellipse cx={x*1000} cy={y*1000} rx={face.eyeRx*1000} ry={face.eyeRy*1000} fill="url(#lidGold)"/>
-                  <Path d={`M ${(x-face.eyeRx*.78)*1000} ${y*1000} Q ${x*1000} ${(y+.036)*1000} ${(x+face.eyeRx*.78)*1000} ${y*1000}`}
-                    fill="none" stroke="#3a240e" strokeWidth={9} strokeLinecap="round"/>
-                </React.Fragment>
-              ))}
-            </Svg>
-          </Animated.View>
-        )}
-        {animate && motion === 'thinking' && (
-          <Svg style={StyleSheet.absoluteFill} width={size} height={size} viewBox="0 0 1000 1000">
-            <Path d={`M ${(face.eyes[1][0]-.045)*1000} ${(face.eyes[1][1]-.105)*1000} Q ${face.eyes[1][0]*1000} ${(face.eyes[1][1]-.145)*1000} ${(face.eyes[1][0]+.048)*1000} ${(face.eyes[1][1]-.112)*1000}`} stroke="#754513" strokeWidth={9} strokeLinecap="round" fill="none" opacity={.7}/>
-          </Svg>
-        )}
-        {animate && motion === 'speaking' && (
-          <Svg style={StyleSheet.absoluteFill} width={size} height={size} viewBox="0 0 1000 1000">
-            <Defs><LinearGradient id="mouthGold" x1="0%" y1="0%" x2="0%" y2="100%"><Stop offset="0" stopColor="#fdbd32"/><Stop offset="1" stopColor="#f4ad1d"/></LinearGradient></Defs>
-            <Path d={`M ${(mouthX-face.mouthRx*1.13)*1000} ${(mouthY-face.mouthRy*.98)*1000}
-              Q ${mouthX*1000} ${(mouthY-face.mouthRy*.72)*1000} ${(mouthX+face.mouthRx*1.13)*1000} ${(mouthY-face.mouthRy*.98)*1000}
-              Q ${(mouthX+face.mouthRx*1.04)*1000} ${(mouthY+face.mouthRy*1.13)*1000} ${mouthX*1000} ${(mouthY+face.mouthRy*1.12)*1000}
-              Q ${(mouthX-face.mouthRx*1.09)*1000} ${(mouthY+face.mouthRy*1.12)*1000} ${(mouthX-face.mouthRx*1.13)*1000} ${(mouthY-face.mouthRy*.98)*1000} Z`}
-              fill="url(#mouthGold)" />
-            <Ellipse cx={mouthX*1000} cy={mouthY*1000} rx={face.mouthRx*(.63 + .23*opening)*1000} ry={face.mouthRy*opening*.82*1000} fill="#54210c"/>
-            {opening > .4 && <Ellipse cx={mouthX*1000} cy={(mouthY + face.mouthRy*opening*.35)*1000} rx={face.mouthRx*.38*1000} ry={face.mouthRy*opening*.28*1000} fill="#ef7561"/>}
-          </Svg>
-        )}
-      </Animated.View>
-    </View>
-  );
-}
+export const Mascot = ArticulatedMascot;
 
 type PickerProps = {
   colors: Palette;

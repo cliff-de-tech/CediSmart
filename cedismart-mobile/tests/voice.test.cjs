@@ -539,3 +539,39 @@ test('each assistant has its own short welcome and bundled audio', () => {
   assert.match(call, /if \(!introduced\.current && foregroundRef\.current\)/);
   assert.match(call, /playResponse\(CALL_INTRODUCTIONS\[persona\], introductions\[persona\], turn\)/);
 });
+
+test('articulated rig has complete independent limb masks and distinct closed-mouth states', () => {
+  const { MASCOT_RIGS, rigPose } = loadTS('src/services/mascotRig.ts', {
+    './mascotMotion': loadTS('src/services/mascotMotion.ts'),
+  });
+  assert.equal(MASCOT_RIGS.length, 3);
+  for (let i = 0; i < MASCOT_RIGS.length; i++) {
+    const r = MASCOT_RIGS[i];
+    assert.notEqual(r.left.clip, r.right.clip);
+    for (const part of [r.left, r.right]) {
+      assert.match(part.clip, /^M/);
+      assert.ok(part.clip.length > 300 && part.pivot.every(v => v >= 0 && v <= 1000));
+    }
+    for (const state of ['idle', 'listening', 'thinking', 'muted']) {
+      assert.equal(rigPose(state, .9, false, i).opening, 0, state + ' has a closed mouth');
+    }
+    assert.equal(rigPose('speaking', 0, false, i).opening, 0, 'speech silence closes mouth');
+    assert.ok(rigPose('speaking', .9, false, i).opening > rigPose('speaking', .2, false, i).opening);
+    assert.notEqual(rigPose('idle', 0, false, i).left, rigPose('listening', 0, false, i).left);
+    const a = rigPose('thinking', 0, true, i), b = rigPose('speaking', 1, true, i);
+    assert.notEqual(a.lean, b.lean, 'reduced motion retains a distinct static pose');
+    assert.deepEqual([b.leftSwing, b.rightSwing, b.nod, b.lift, b.blink], [0,0,0,0,false]);
+  }
+  assert.notEqual(rigPose('speaking', .5, false, 0).leftSwing, rigPose('speaking', .5, false, 1).leftSwing);
+});
+
+test('mascot rendering uses an independent native transform per arm, not a single bouncing portrait', () => {
+  const s = fs.readFileSync('src/components/shared/ArticulatedMascot.tsx', 'utf8');
+  assert.match(s, /rig\.left\.pivot/);
+  assert.match(s, /rig\.right\.pivot/);
+  assert.match(s, /clip=\{rig\.left\.clip\}/);
+  assert.match(s, /clip=\{rig\.right\.clip\}/);
+  assert.match(s, /clip=\{bodyClip\} inverse/);
+  assert.match(s, /useAccessibilityPreferences/);
+  assert.match(s, /cancelAnimation\(phase\)/);
+});

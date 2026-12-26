@@ -23,6 +23,7 @@ import {
   Square,
 } from 'lucide-react-native';
 import { useThemeStore } from '../../stores/themeStore';
+import { useAccessibilityPreferences } from '../../providers/AccessibilityPreferences';
 import {
   AssistantButton,
   AssistantPicker,
@@ -135,6 +136,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const queryClient = useQueryClient();
 
   const colors = palette(useThemeStore((state) => state.theme) === 'dark');
+  const { reduceMotion } = useAccessibilityPreferences();
   const [picker, setPicker] = useState(false);
   const [minimized, minimize] = useState(false);
   const [since, setSince] = useState(0);
@@ -1279,7 +1281,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
           <AssistantButton
             colors={colors}
             persona={voicePersona}
-            motion={isMuted ? 'muted' : voiceError ? 'still' : voiceState}
+            motion={minimized ? 'still' : isMuted ? 'muted' : voiceError ? 'muted' : voiceState}
             level={audioLevel}
             size={portrait}
             onOpen={() => setPicker(true)}
@@ -1296,6 +1298,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
             </Text>
             {!!since && <CallTimer since={since} color={colors.muted} />}
           </View>
+          {reduceMotion && <Text style={{ color: colors.muted, fontSize: 12, textAlign: 'center' }}>Reduced motion is enabled on this device.</Text>}
           {voiceError ? (
             <Pressable accessibilityRole="button" style={{ ...centered, padding: 12 }} onPress={openSettings}>
               <Text style={{ color: colors.text, textAlign: 'center' }}>{voiceError}</Text>

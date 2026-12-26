@@ -16,6 +16,7 @@ import { loadSmartCategories, SMART_PAGE_SIZE, smartCategoryQueryKey, smartNotic
 import { SmartCategoryReview } from './SmartCategoryReview';
 
 const changes = [
+  ['Animated assistant characters', 'The original CediSmart mascots now have independently moving arms, distinct resting and listening poses, closed-mouth smiles and several speaking mouth shapes. Reduced-motion settings still show state-specific expressions without continuous motion.'],
   ['Welcome to CediSmart', 'Each assistant answers a new call with their own professional introduction, using bundled voice audio. Switching assistants or returning to the app does not replay it.'],
   ['More expressive assistants', 'Akosua, Kwame and Esi now blink, respond to your voice, show distinct listening and thinking expressions, and move more naturally while speaking. System reduced-motion preferences are respected.'],
   ['Safer voice calls', 'Voice transaction retries preserve a single save reference. Uncertain saves ask you to check or retry safely, and calls stop capturing when the app leaves the foreground.'],

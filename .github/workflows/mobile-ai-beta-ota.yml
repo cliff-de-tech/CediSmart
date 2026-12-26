@@ -2,7 +2,9 @@ name: Publish internal CediSmart Beta OTA
 on:
   push:
     branches: [feature/lamar-ai-experience]
-    paths: [.github/workflows/mobile-ai-beta-ota.yml]
+    paths:
+      - .github/workflows/mobile-ai-beta-ota.yml
+      - cedismart-mobile/**
 
 permissions:
   contents: read
