@@ -41,6 +41,7 @@ from app.modules.transactions.schemas import (
     TransactionCreateRequest,
     TransactionUpdateRequest,
 )
+from app.modules.transactions.smart_categories import add_notice, categorize
 from app.modules.transactions.sms_parser import parse_sms as fast_parse_sms
 from app.modules.transactions.sms_parser import wallet_network
 
@@ -1030,30 +1031,8 @@ async def parse_and_log_sms(
         if received_at
         else None
     )
-    tx_type = parsed["transaction_type"]
-    category_name = "Mobile Money Received" if tx_type == "income" else "Other Expense"
-    cat_obj = await db.scalar(
-        select(Category)
-        .where(
-            or_(Category.user_id == user_id, Category.is_system.is_(True)),
-            Category.category_type == tx_type,
-            func.lower(Category.name) == category_name.lower(),
-        )
-        .order_by(Category.is_system)
-        .limit(1)
-    )
-    if not cat_obj:
-        cat_obj = Category(
-            user_id=user_id,
-            name=category_name,
-            icon="wallet-outline",
-            color="#9C27B0",
-            category_type=tx_type,
-            is_system=False,
-        )
-        db.add(cat_obj)
-        await db.flush()
-    category_id = cat_obj.id
+    decision = await categorize(user_id, parsed, db)
+    category_id = decision.category.id
 
     notes = f"Mobile money SMS | Ref: {ref_id}"
     tx = Transaction(
@@ -1068,6 +1047,8 @@ async def parse_and_log_sms(
         notes=notes,
     )
     db.add(tx)
+    await db.flush()
+    add_notice(db, tx, decision)
 
     if parsed["fee"] > 0:
         stmt_fee = select(Category).where(

@@ -161,6 +161,14 @@ def _include_routers(app: FastAPI) -> None:
 
     app.include_router(transactions_router, prefix="/api/v1/transactions", tags=["Transactions"])
 
+    from app.modules.transactions.smart_category_router import router as smart_category_router
+
+    app.include_router(
+        smart_category_router,
+        prefix="/api/v1/transactions/smart-categories",
+        tags=["Smart Categorization"],
+    )
+
     from app.modules.budgets.router import router as budgets_router
 
     app.include_router(budgets_router, prefix="/api/v1/budgets", tags=["Budgets"])
