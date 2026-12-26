@@ -32,7 +32,7 @@ import {
   palette,
 } from '../shared/AssistantKit';
 import { useMiniCall } from './FloatingCallBar';
-import { VoicePersona, VOICE_PERSONAS } from '../../services/assistant';
+import { VoicePersona, VOICE_PERSONAS, CALL_INTRODUCTIONS } from '../../services/assistant';
 export { VOICE_PERSONAS };
 export type { VoicePersona };
 import * as Haptics from 'expo-haptics';
@@ -61,6 +61,7 @@ import { formatGHS } from '../../utils/currency';
 import { voiceText, voiceProposal, supportHistory, resolveProposal } from '../../services/supportUi';
 import type { Message } from '../shared/SupportModal';
 import uuid from 'react-native-uuid';
+import { tryVoiceSave, VoiceSavePayload } from '../../services/voiceTransaction';
 import { getPrecachedBridge } from '../../assets/audio/precachedBridges';
 
 // Helper to filter out silence artifacts, background noise, or model timestamp hallucinations (e.g. "00:00")
@@ -81,6 +82,13 @@ const greetings: Record<VoicePersona, number> = {
   esi: require('../../assets/audio/esi.mp3'),
 };
 
+// Pre-generated with the same three neural voices; zero extra synthesis calls per call.
+const introductions: Record<VoicePersona, number> = {
+  akosua: require('../../assets/audio/akosua-intro.mp3'),
+  kwame: require('../../assets/audio/kwame-intro.mp3'),
+  esi: require('../../assets/audio/esi-intro.mp3'),
+};
+
 export interface VoiceSupportModalProps {
   visible: boolean;
   onClose: (call?: NonNullable<Message['call']>) => void;
@@ -96,6 +104,7 @@ export interface VoiceSupportModalProps {
   deepAudit: boolean;
   supportType: 'general' | 'auth';
   onAddMessage: (msg: Message) => void;
+  onUpdateMessage: (msg: Message) => void;
   userName?: string;
   phone?: string;
   initialContext?: string;
@@ -116,6 +125,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   quiet = false,
   onQuiet,
   onAddMessage,
+  onUpdateMessage,
   userName,
   phone,
   initialContext = 'dashboard',
@@ -133,6 +143,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const [speakingReply, setSpeakingReply] = useState(false);
   const [showOptions, options] = useState(false);
   const turnIds = useRef<string[]>([]);
+  const introduced = useRef(false);
   const { height, width } = useWindowDimensions();
   const captions = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const { stream } = useAudioStream({
@@ -180,6 +191,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const captureRef = useRef(new VoiceCapture());
   const captureActiveRef = useRef(false);
   const lastBufferAtRef = useRef(0);
+  const lastVisualLevelAt = useRef(0);
   const microphoneRestartsRef = useRef(0);
   const isProcessingRef = useRef(false);
   const activeRef = useRef(false);
@@ -191,6 +203,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   const messagesRef = useRef(messages);
   const voiceStateRef = useRef(voiceState);
   const retryAudioRef = useRef<string | null>(null);
+  const saveNeedsReview = useRef(false);
   const microphoneStopRef = useRef<Promise<void> | null>(null);
   const isRequestingPermissionRef = useRef(false);
   mutedRef.current = isMuted;
@@ -198,9 +211,9 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
   voiceStateRef.current = voiceState;
 
   const isCurrentTurn = (turn: number) => activeRef.current && turnRef.current === turn;
-  const foregroundRef = useRef(AppState.currentState !== 'background');
+  const foregroundRef = useRef(AppState.currentState === 'active');
   const canListen = () =>
-    activeRef.current && foregroundRef.current && !mutedRef.current && !isProcessingRef.current;
+    activeRef.current && foregroundRef.current && !mutedRef.current && !isProcessingRef.current && !retryAudioRef.current;
 
   // Fetch accounts & categories for intelligent ledger actions
   const { data: accounts } = useQuery<any[]>({
@@ -355,11 +368,13 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     }
   };
 
-  // Opening voice is ready-to-listen, without a network round trip for a greeting.
+  // Start with the chosen assistant's local introduction, then open the microphone.
+  // A persona change or foreground resume never replays the introduction.
   useEffect(() => {
     if (!visible) return;
     activeRef.current = true;
-    foregroundRef.current = AppState.currentState !== 'background';
+    foregroundRef.current = AppState.currentState === 'active';
+    saveNeedsReview.current = messagesRef.current.some(m => m.voiceRecovery && !m.savedCards?.includes(m.id));
     setListeningHint('');
     microphonePermissionRef.current = false;
     setPermissionDenied(false);
@@ -373,7 +388,16 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     setStreamingAiText('');
     setSpeakingReply(false);
     setVoiceState('idle');
-    void startListeningLoop();
+    if (!introduced.current && foregroundRef.current) {
+      introduced.current = true;
+      setSince(prev => prev || Date.now());
+      isProcessingRef.current = true;
+      const persona = personaRef.current;
+      const turn = ++turnRef.current;
+      void playResponse(CALL_INTRODUCTIONS[persona], introductions[persona], turn);
+    } else {
+      void startListeningLoop();
+    }
     return () => {
       void cleanupVoiceSession();
     };
@@ -384,8 +408,11 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     const subscription = AppState.addEventListener('change', (state) => {
       foregroundRef.current = state === 'active';
       if (isRequestingPermissionRef.current) return;
-      if (state === 'background' && activeRef.current) {
+      if (state !== 'active' && activeRef.current) {
         microphonePermissionRef.current = false;
+        retryAudioRef.current = null; // Do not resume stale captured audio after leaving the app.
+        captureRef.current = new VoiceCapture();
+        setVoiceError(null);
         setDynamicStatus(null);
         setStreamingAiText('');
         setSpeakingReply(false);
@@ -494,7 +521,10 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     microphoneRestartsRef.current = 0;
     try {
       const detection = captureRef.current.append(buffer);
-      setAudioLevel(detection.level);
+      if (Date.now() - lastVisualLevelAt.current >= 80) {
+        lastVisualLevelAt.current = Date.now();
+        setAudioLevel(detection.level);
+      }
       if (detection.hasSpeech && !heardRef.current) {
         heardRef.current = true;
         Haptics.selectionAsync().catch(() => {});
@@ -595,6 +625,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         bridgeFinish.current = null;
         signal?.removeEventListener('abort', finish);
         if (isCurrentTurn(turn) && !signal?.aborted) {
+          setAudioLevel(0);
           setVoiceState('thinking');
           setDynamicStatus('Preparing voice…');
         }
@@ -615,6 +646,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         },
         finish,
         finish,
+        { onAudioLevel: level => { if (isCurrentTurn(turn)) setAudioLevel(level); } },
       );
     });
   };
@@ -663,7 +695,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
    * Stop recording and send audio to backend for transcription and action execution
    */
   const stopAndProcessAudio = async (retryAudio?: string) => {
-    if (!activeRef.current || isProcessingRef.current) return;
+    if (!activeRef.current || !foregroundRef.current || mutedRef.current || isProcessingRef.current) return;
     isProcessingRef.current = true;
     const turn = ++turnRef.current;
     requestRef.current?.abort();
@@ -707,7 +739,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
           messages: supportHistory(messagesRef.current),
           language,
           voice_persona: personaRef.current,
-          auto_pilot: overlap === null && !!user && supportType !== 'auth' && autoPilot,
+          auto_pilot: overlap === null && !retryAudio && !saveNeedsReview.current && !!user && supportType !== 'auth' && autoPilot,
           deep_audit: deepAudit,
         },
         { signal: controller.signal, timeout: VOICE_RECOGNITION_TIMEOUT_MS },
@@ -769,12 +801,15 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
 
       // Keep proposed actions in chat for review unless Auto-Pilot is explicitly on.
       let card = '';
+      let recoveryMessage: Message | undefined;
       if (language === 'en' && isGreeting(transcript) && (!action?.type || action.type === 'general_reply')) {
         reply = 'Hi! How can I help you today?';
         neuralAudio = greetings[personaRef.current];
       } else if (supportType === 'auth' && action?.type && action.type !== 'general_reply') {
         reply = 'Sign in before checking or changing your financial records.';
-      } else if (action?.type === 'create_transaction' && (overlap !== null || !autoPilot || !user)) {
+      } else if (action?.type === 'create_transaction' && saveNeedsReview.current) {
+        reply = 'An earlier save in this conversation needs review. Check your transactions or retry that existing card first. Nothing new was submitted.';
+      } else if (action?.type === 'create_transaction' && (overlap !== null || !!retryAudio || !autoPilot || !user)) {
         const proposal = voiceProposal(action.payload);
         if (proposal) {
           card = `\n[PROPOSED_TRANSACTION: ${JSON.stringify(proposal)}]`;
@@ -787,7 +822,9 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         const bridge = getPrecachedBridge('expense', personaRef.current, language);
         if (bridge) bridgeDone = playBridgePhrase(bridge.text, bridge.base64, turn);
         const actionPromise = handleExecuteVoiceTransaction(action.payload, turn);
-        reply = await actionPromise;
+        const result = await actionPromise;
+        reply = result.reply;
+        recoveryMessage = result.message;
       } else if (action && action.type === 'check_balance') {
         setDynamicStatus('Checking your balances…');
         const bridge = getPrecachedBridge('balance', personaRef.current, language);
@@ -915,8 +952,10 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
         status: 'sent',
         actions: [],
       };
-      turnIds.current.push(aiMsg.id);
-      onAddMessage(aiMsg);
+      if (!recoveryMessage) {
+        turnIds.current.push(aiMsg.id);
+        onAddMessage(aiMsg);
+      }
       // Render the answer immediately. Prepare its audio while the local bridge plays.
       setStreamingAiText(reply);
       const preparedFor = personaRef.current;
@@ -952,61 +991,69 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
     }
   };
 
-  const handleExecuteVoiceTransaction = async (payload: any, turn: number): Promise<string> => {
+  const handleExecuteVoiceTransaction = async (payload: any, turn: number): Promise<{ reply: string; message?: Message }> => {
+    const noSave = (reply: string) => ({ reply });
+    if (!user || !isCurrentTurn(turn)) return noSave('');
+    let recovery: Message | undefined;
     try {
       const proposal = voiceProposal(payload);
-      if (!proposal) return 'Please include the amount and category. Nothing was saved.';
-      const numericAmount = proposal.amount;
-      const wallets = accounts || (await profileGet(user?.id, '/accounts/')).data;
-      const options = categories || (await profileGet(user?.id, '/categories/')).data;
-      if (!isCurrentTurn(turn)) return '';
-      const match = resolveProposal(proposal, wallets, options);
+      if (!proposal) return noSave('Please include the amount and category. Nothing was saved.');
+      const wallets = accounts || (await profileGet(user.id, '/accounts/')).data;
+      const categoriesForProfile = categories || (await profileGet(user.id, '/categories/')).data;
+      if (!isCurrentTurn(turn)) return noSave('');
+      const match = resolveProposal(proposal, wallets, categoriesForProfile);
       if (!match || !proposal.wallet_name) {
-        return 'I need a specific wallet and category. Nothing was saved. Please use the transaction form.';
+        return noSave('I need a specific wallet and category. Nothing was saved. Please use the transaction form.');
       }
-      const { account_id: targetAccountId, category_id: targetCategoryId } = match;
       const txDateStr = new Date().toISOString().split('T')[0];
-      const txType = payload.type === 'income' ? 'income' : 'expense';
-      const txDesc = (payload.description || payload.category || 'Voice expense').trim();
-
-      const txPayload = {
-        account_id: targetAccountId,
-        category_id: targetCategoryId,
-        amount: numericAmount,
-        transaction_type: txType,
-        description: txDesc,
-        transaction_date: txDateStr,
-        client_id: uuid.v4().toString(),
-        notes: JSON.stringify({ source: 'voice_assistant' }),
+      const txType = proposal.transaction_type;
+      const txDesc = (proposal.description || proposal.category_name || 'Voice expense').trim();
+      const txPayload: VoiceSavePayload = {
+        account_id: match.account_id, category_id: match.category_id, amount: proposal.amount,
+        transaction_type: txType, description: txDesc, transaction_date: txDateStr,
+        client_id: uuid.v4().toString(), notes: JSON.stringify({ source: 'voice_assistant' }),
       };
-
-      if (!isCurrentTurn(turn)) return '';
-      await profilePost(user?.id, '/transactions/', txPayload);
-
-      // Invalidate all related caches across the app so changes reflect immediately!
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['accounts'] });
-      queryClient.invalidateQueries({ queryKey: ['budgets'] });
-      queryClient.invalidateQueries({ queryKey: ['reports'] });
-      queryClient.invalidateQueries({ queryKey: ['support-insights'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-
-      if (!isCurrentTurn(turn)) return '';
-      const formatted = formatGHS(numericAmount);
-      setActionToast({
-        title: `Recorded ${formatted} ${txType === 'income' ? 'Received' : 'Spent'}`,
-        description: `${txDesc} • ${payload.category || 'General'}`,
-      });
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      return `Recorded ${formatted.replace(/[₵\s]/g, '')} Ghana cedis as ${txType} for ${txDesc}.`;
-    } catch (e: any) {
-      if (!isCurrentTurn(turn)) return '';
-      console.warn('[VoiceSupport] Voice transaction could not be confirmed');
-      setActionToast({
-        title: 'Could not record expense',
-        description: 'Check your transactions before trying again.',
-      });
-      return 'I could not confirm that the transaction was saved. Please check your transactions before trying again.';
+      const exactProposal = { ...proposal, description: txDesc, transaction_date: txDateStr,
+        wallet_name: wallets.find((w: {id: string; name: string}) => w.id === match.account_id)?.name || proposal.wallet_name,
+        category_name: categoriesForProfile.find((c: {id: string; name: string}) => c.id === match.category_id)?.name || proposal.category_name };
+      if (!isCurrentTurn(turn)) return noSave('');
+      // Record the exact reference in the chat before the network write, so ending
+      // the call or losing connection never turns a retry into a new transaction.
+      saveNeedsReview.current = true;
+      const unconfirmed = 'Save not confirmed. Check your transactions, or retry this same reference in chat.';
+      recovery = { id: 'ai-voice-save-' + txPayload.client_id, role: 'model', content:
+        unconfirmed + `\n[PROPOSED_TRANSACTION: ${JSON.stringify(exactProposal)}]`,
+        transactionIds: [txPayload.client_id], voiceRecovery: txPayload, status: 'sent', actions: [] };
+      turnIds.current.push(recovery.id);
+      onAddMessage(recovery);
+      const owner = user.id;
+      const current = () => isCurrentTurn(turn) && foregroundRef.current && useAuthStore.getState().user?.id === owner;
+      const outcome = await tryVoiceSave(txPayload,
+        data => profilePost(owner, '/transactions/', data),
+        async clientId => (await profileGet(owner, '/transactions/', { params: { client_id: clientId, per_page: 1 } })).data?.data,
+        current);
+      // Invalidate even after an uncertain response: the server might have recorded it.
+      for (const key of ['transactions', 'accounts', 'budgets', 'reports', 'support-insights', 'dashboard']) {
+        void queryClient.invalidateQueries({ queryKey: [key] });
+      }
+      if (outcome !== 'saved') {
+        if (current()) setActionToast({ title: 'Save not confirmed', description: 'Review or retry the same reference in chat.' });
+        return { reply: unconfirmed, message: recovery };
+      }
+      const formatted = formatGHS(proposal.amount);
+      const reply = `Recorded ${formatted.replace(/[₵\s]/g, '')} Ghana cedis as ${txType} for ${txDesc}.`;
+      if (current()) {
+        saveNeedsReview.current = false;
+        setActionToast({ title: `Recorded ${formatted} ${txType === 'income' ? 'Received' : 'Spent'}`, description: txDesc });
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
+      // Updating the existing card (not appending a second turn) also lets a
+      // just-ended call settle if the conversation is still mounted.
+      if (useAuthStore.getState().user?.id === owner) onUpdateMessage({ ...recovery, content: reply, voiceRecovery: undefined, transactionIds: undefined });
+      return { reply, message: recovery };
+    } catch {
+      if (recovery) return { reply: 'Save not confirmed. Check your transactions or retry the existing card.', message: recovery };
+      return noSave('I could not prepare this transaction. Nothing was submitted.');
     }
   };
 
@@ -1232,7 +1279,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
           <AssistantButton
             colors={colors}
             persona={voicePersona}
-            motion={isMuted ? 'idle' : voiceState}
+            motion={isMuted ? 'muted' : voiceError ? 'still' : voiceState}
             level={audioLevel}
             size={portrait}
             onOpen={() => setPicker(true)}

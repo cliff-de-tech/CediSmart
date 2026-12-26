@@ -9,6 +9,13 @@ export const VOICE_PERSONAS: Record<
   esi: { name: 'Esi', label: '👩 Esi', gender: 'female', desc: 'Energetic Female' },
 };
 
+// Spoken once on opening a call, with matching locally bundled neural audio.
+export const CALL_INTRODUCTIONS: Record<VoicePersona, string> = {
+  akosua: 'Hello! Thank you for calling CediSmart. This is Akosua, your personal finance assistant. How may I help you?',
+  kwame: 'Good day! Kwame here from CediSmart. How can I assist you with your finances today?',
+  esi: 'Hi there! You’re through to CediSmart. I’m Esi. What can I help you with today?',
+};
+
 export const assistants = Object.keys(VOICE_PERSONAS) as VoicePersona[];
 export const isAssistant = (key: unknown): key is VoicePersona => assistants.includes(key as VoicePersona);
 

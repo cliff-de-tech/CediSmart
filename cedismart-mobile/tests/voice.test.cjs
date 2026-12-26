@@ -77,14 +77,18 @@ test('legacy and new recognition failures are explicit; actual silence is distin
   assert.equal(recognitionError({ transcript: 'What is my balance?' }), null);
 });
 
-function playbackHarness(write = async () => {}) {
+function playbackHarness(write = async () => {}, sampling = false) {
   const players = [], deleted = [], timers = new Map();
   let timerId = 0, now = 0;
   const service = loadTS('src/services/voiceService.ts', {
+    './mascotMotion': loadTS('src/services/mascotMotion.ts'),
     'expo-audio': { setAudioModeAsync: async () => {}, createAudioPlayer: () => {
-      const player = { removed: false, play() {}, remove() { this.removed = true; },
-        addListener(name, callback) { this.callback = callback; return { remove() {} }; },
+      const player = { removed: false, isAudioSamplingSupported: sampling, samplingEnabled: false,
+        play() {}, remove() { this.removed = true; },
+        setAudioSamplingEnabled(enabled) { this.samplingEnabled = enabled; },
+        addListener(name, callback) { if (name === 'audioSampleUpdate') this.sampleCallback = callback; else this.callback = callback; return { remove() {} }; },
         emit(status) { this.callback(status); },
+        sample(channels) { this.sampleCallback?.({ channels }); },
       };
       players.push(player);
       return player;
@@ -100,7 +104,7 @@ function playbackHarness(write = async () => {}) {
     setInterval: (fn) => { timers.set(++timerId, fn); return timerId; },
     clearInterval: (id) => timers.delete(id),
   }).voiceService;
-  return { service, players, deleted, tick: (time) => { now = time; [...timers.values()].forEach(fn => fn()); } };
+  return { service, players, deleted, setTime: time => { now = time; }, tick: (time) => { now = time; [...timers.values()].forEach(fn => fn()); } };
 }
 
 test('successful neural playback finishes once and releases resources', async () => {
@@ -458,4 +462,80 @@ test('local reactions and call details survive reconciliation without entering p
   assert.equal(merged[0].messages[0].assistantReaction, '👋');
   assert.equal(merged[0].messages[1].reaction, '👍');
   assert.equal(merged[0].messages[2].call.seconds, 65);
+});
+
+test('mascot motion responds to state, real levels, persona, and reduced motion', () => {
+  const { mascotMotion, playbackLevel } = loadTS('src/services/mascotMotion.ts');
+  assert.equal(playbackLevel([{ frames: [0, 0] }]), 0);
+  assert.ok(playbackLevel([{ frames: [.2, -.2] }]) > playbackLevel([{ frames: [.02, -.02] }]));
+  assert.equal(playbackLevel([{ frames: [NaN, Infinity] }]), 0);
+  assert.equal(playbackLevel([{ frames: [1, -1] }]), 1);
+  assert.ok(mascotMotion('speaking', .9, false, 0).mouth > mascotMotion('speaking', .1, false, 0).mouth);
+  assert.ok(mascotMotion('listening', .8, false, 1).scale > 1);
+  assert.notEqual(mascotMotion('thinking', 0, false, 1).tilt, mascotMotion('listening', 0, false, 1).tilt);
+  assert.notEqual(mascotMotion('idle', 0, false, 0).duration, mascotMotion('idle', 0, false, 2).duration);
+  for (const mode of ['idle', 'speaking', 'listening', 'thinking']) {
+    const reduced = mascotMotion(mode, 1, true, 0);
+    assert.deepEqual([reduced.travel, reduced.tilt, reduced.scale, reduced.mouth, reduced.blink], [0,0,1,0,false]);
+  }
+  assert.equal(mascotMotion('muted', 1, false, 0).blink, false);
+});
+
+test('a timed-out voice save checks the same reference and never automatically repeats the write', async () => {
+  const { tryVoiceSave } = loadTS('src/services/voiceTransaction.ts');
+  const payload = { client_id: 'reference-a', account_id: 'wallet-a', category_id: 'category-a', amount: 15,
+    transaction_type: 'expense', transaction_date: '2026-12-26' };
+  const row = { client_id: 'reference-a', account: { id: 'wallet-a' }, category: { id: 'category-a' },
+    amount: '15.00', transaction_type: 'expense', transaction_date: '2026-12-26' };
+  const attempts = [], reads = [];
+  const post = async p => { attempts.push(p.client_id); throw new Error('response lost'); };
+  const find = async id => { reads.push(id); return [row]; };
+  assert.equal(await tryVoiceSave(payload, post, find, () => true), 'saved');
+  assert.deepEqual(attempts, ['reference-a']); assert.deepEqual(reads, ['reference-a']);
+  assert.equal(await tryVoiceSave(payload, post, async () => [{ ...row, amount: '30.00' }], () => true), 'unconfirmed');
+  assert.equal(await tryVoiceSave(payload, post, async () => [], () => false), 'unconfirmed');
+  assert.deepEqual(attempts, ['reference-a', 'reference-a']);
+  // Explicitly retrying uses the same id even when the first POST committed.
+  assert.equal(await tryVoiceSave(payload, post, find, () => true), 'saved');
+  assert.deepEqual(new Set(attempts), new Set(['reference-a']));
+});
+
+test('voice recovery cards are not replayed as model instructions', () => {
+  const { supportHistory } = loadTS('src/services/supportUi.ts');
+  const history = supportHistory([{ role:'model', id:'save-a', content:'Save not confirmed [PROPOSED_TRANSACTION: {"amount":12}]', voiceRecovery:{client_id:'ref'} }]);
+  assert.equal(history[0].content, 'An earlier voice save needs review. Do not repeat it automatically.');
+});
+
+test('playback drives the mascot with real samples, falls back only without samples, and releases sampling', async () => {
+  const h = playbackHarness(async () => {}, true);
+  const levels = [];
+  await h.service.speakNeural('audio', undefined, undefined, undefined, { onAudioLevel: value => levels.push(value) });
+  const player = h.players[0];
+  assert.equal(player.samplingEnabled, true);
+  player.emit({ playing: true, currentTime: .2, duration: 3 });
+  player.sample([{ frames: [.2, -.2] }]);
+  assert.ok(levels.at(-1) > .6);
+  h.setTime(100);
+  player.sample([{ frames: [0, 0] }]);
+  assert.equal(levels.at(-1), 0);
+  player.emit({ playing: true, currentTime: .4, duration: 3 });
+  assert.equal(levels.at(-1), 0, 'real silence must not be overridden by fallback');
+  player.emit({ playing: false, currentTime: 3, duration: 3, didJustFinish: true });
+  assert.equal(player.samplingEnabled, false);
+  const size = levels.length;
+  player.sample([{ frames: [1, 1] }]);
+  assert.equal(levels.length, size, 'stale sample callbacks must not animate a later call');
+});
+
+test('each assistant has its own short welcome and bundled audio', () => {
+  const { CALL_INTRODUCTIONS, assistants, VOICE_PERSONAS } = loadTS('src/services/assistant.ts');
+  assert.equal(new Set(Object.values(CALL_INTRODUCTIONS)).size, 3);
+  for (const name of assistants) {
+    assert.ok(CALL_INTRODUCTIONS[name].includes('CediSmart'));
+    assert.ok(CALL_INTRODUCTIONS[name].includes(VOICE_PERSONAS[name].name));
+    assert.ok(fs.statSync('src/assets/audio/' + name + '-intro.mp3').size > 10000);
+  }
+  const call = fs.readFileSync('src/components/voice/VoiceSupportModal.tsx', 'utf8');
+  assert.match(call, /if \(!introduced\.current && foregroundRef\.current\)/);
+  assert.match(call, /playResponse\(CALL_INTRODUCTIONS\[persona\], introductions\[persona\], turn\)/);
 });

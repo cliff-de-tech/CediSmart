@@ -77,6 +77,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import uuid from 'react-native-uuid';
 import { GlassSurface } from '../glass/GlassSurface';
 import { VoiceSupportModal, VoicePersona, VOICE_PERSONAS } from '../voice/VoiceSupportModal';
+import { tryVoiceSave, VoiceSavePayload } from '../../services/voiceTransaction';
 import Animated, { FadeInDown, FadeIn } from 'react-native-reanimated';
 import { ReplyGesture } from './ReplyGesture';
 import { streamReply } from '../../services/supportStream';
@@ -198,6 +199,7 @@ export interface Message {
   quote?: string;
   stopped?: boolean;
   transactionIds?: string[];
+  voiceRecovery?: VoiceSavePayload;
   savedCards?: string[];
   image_base64?: string;
   image_mime_type?: string;
@@ -1453,22 +1455,34 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     const saved = new Set<string>();
     let unresolved = false;
     try {
-      const wallets = accounts || (await profileGet(user?.id, '/accounts/')).data;
-      const options = categories || (await profileGet(user?.id, '/categories/')).data;
+      const wallets = msg.voiceRecovery ? [] : accounts || (await profileGet(user?.id, '/accounts/')).data;
+      const options = msg.voiceRecovery ? [] : categories || (await profileGet(user?.id, '/categories/')).data;
       for (const { tx, key, index } of pending) {
         if (!mounted.current || useAuthStore.getState().user?.id !== user.id) break;
-        const match = resolveProposal(tx, wallets, options);
         const clientId = msg.transactionIds?.[index];
-        if (!match || !clientId) { unresolved = true; continue; }
-        try {
-          await profilePost(user?.id, '/transactions/', {
-            ...match, amount: Number(tx.amount), client_id: clientId,
-            description: tx.description || tx.category_name,
-            transaction_date: tx.transaction_date || new Date().toISOString().split('T')[0],
-            notes: 'Confirmed via AI Support',
-          });
-        } catch (error: any) {
-          if (error?.response?.data?.error?.code !== 'DUPLICATE_CLIENT_ID') throw error;
+        if (msg.voiceRecovery) {
+          // Freeze the original wallet, category, date, amount and reference. A
+          // recovery card is not an editable new transaction.
+          const original = msg.voiceRecovery;
+          if (index !== 0 || original.client_id !== clientId) { unresolved = true; continue; }
+          const status = await tryVoiceSave(original,
+            data => profilePost(user.id, '/transactions/', data),
+            async id => (await profileGet(user.id, '/transactions/', { params: { client_id: id, per_page: 1 } })).data?.data,
+            () => mounted.current && useAuthStore.getState().user?.id === user.id);
+          if (status !== 'saved') throw new Error('Save not confirmed');
+        } else {
+          const match = resolveProposal(tx, wallets, options);
+          if (!match || !clientId) { unresolved = true; continue; }
+          try {
+            await profilePost(user?.id, '/transactions/', {
+              ...match, amount: Number(tx.amount), client_id: clientId,
+              description: tx.description || tx.category_name,
+              transaction_date: tx.transaction_date || new Date().toISOString().split('T')[0],
+              notes: 'Confirmed via AI Support',
+            });
+          } catch (error: any) {
+            if (error?.response?.data?.error?.code !== 'DUPLICATE_CLIENT_ID') throw error;
+          }
         }
         saved.add(key);
         mark(key, 'saved');
@@ -2105,7 +2119,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                               {!hidden && proposedTxs.map((ptx, idx) => {
                                 const cardKey = proposedTxs.length > 1 ? `${msg.id}_tx_${idx}` : msg.id;
                                 const state =
-                                  cardActionStates[cardKey] ||
+                                  msg.savedCards?.includes(cardKey) ? 'saved' : cardActionStates[cardKey] ||
                                   (cardActionStates[msg.id] === 'saved' ? 'saved' : 'idle');
                                 const wallet = proposalWallet(ptx.wallet_name, accounts || []);
                                 const kind = ptx.transaction_type === 'income' ? 'Income' : 'Expense';
@@ -2152,20 +2166,20 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                       </Animated.View>
                                     ) : (
                                       <View style={chatStyles.cardButtonRow}>
-                                        <TouchableOpacity accessibilityRole="button"
+                                        {!msg.voiceRecovery && <TouchableOpacity accessibilityRole="button"
                                           onPress={() => handleEditInForm(ptx, msg.transactionIds?.[idx])}
                                           disabled={state === 'saving'}
                                           style={[chatStyles.cardSecondaryBtn, { backgroundColor: colors.userBubble, borderWidth: 0, borderRadius: 24 }]}>
                                           <Edit3 size={15} color={colors.accent} />
                                           <Text style={[chatStyles.cardSecondaryBtnText, { color: colors.accent }]}>Edit</Text>
-                                        </TouchableOpacity>
+                                        </TouchableOpacity>}
                                         <TouchableOpacity accessibilityRole="button"
                                           onPress={() => confirmCards(msg, proposedTxs, idx)}
                                           disabled={state === 'saving'}
                                           style={[chatStyles.cardPrimaryBtn, chatStyles.saveButton]}>
                                           {state === 'saving' ? <ActivityIndicator size="small" color="white" /> : <>
                                             <Check size={17} color="white" />
-                                            <Text style={[chatStyles.cardPrimaryBtnText, { flexShrink: 1 }]}>Save {kind.toLowerCase()}</Text>
+                                            <Text style={[chatStyles.cardPrimaryBtnText, { flexShrink: 1 }]}>{msg.voiceRecovery ? 'Retry same save' : 'Save ' + kind.toLowerCase()}</Text>
                                           </>}
                                         </TouchableOpacity>
                                       </View>
@@ -3055,6 +3069,10 @@ const SupportConversation: React.FC<SupportModalProps> = ({
             }
           }}
           messages={messages}
+          onUpdateMessage={updated => {
+            if (!mounted.current) return;
+            setMessages(prev => prev.map(m => m.id === updated.id ? { ...m, ...updated } : m));
+          }}
           onAddMessage={(newMsg) => {
             if(newMsg.role==='user')newMsg={...newMsg,assistantReaction:assistantReaction(newMsg.content,voicePersona)};
             if (newMsg.role === 'model') {

@@ -17,7 +17,7 @@ export function supportHistory(messages: Message[], currentId?: string) {
       (m.id === currentId || (m.status !== 'failed' && m.status !== 'sending')))
     .slice(-12)
     // Keep the quote separate so an SMS or command in it cannot be re-executed.
-    .flatMap(({ role, content, quote }) => quote ? [
+    .flatMap(({ role, content, quote, voiceRecovery }) => voiceRecovery ? [{ role, content: 'An earlier voice save needs review. Do not repeat it automatically.' }] : quote ? [
       { role: 'model' as const, content: `Quoted earlier message for context only: ${quote}` },
       { role, content },
     ] : [{ role, content }]);
