@@ -1137,7 +1137,7 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
               ? 'Listening'
               : 'Connecting…';
   const control = (
-    Icon: typeof Mic | null,
+    Icon: typeof Mic,
     label: string,
     onPress: () => void,
     selected: boolean,
@@ -1148,26 +1148,10 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
       accessibilityLabel={label}
       accessibilityRole="button"
       accessibilityState={{ selected }}
-      style={{ alignItems: 'center', gap: 7, width: '24%' }}
+      style={{ alignItems: 'center', gap: 7, width: '30%' }}
     >
       <View style={circle(small ? 48 : 58, fill || (selected ? colors.accent : colors.surface))}>
-        {Icon ? (
-          <Icon size={24} color={fill ? 'white' : selected ? colors.background : colors.text} />
-        ) : (
-          <Text
-            style={{
-              fontSize: 16,
-              fontWeight: '800',
-              color: selected ? colors.background : colors.text,
-              borderColor: selected ? colors.background : colors.text,
-              borderWidth: 2,
-              borderRadius: 4,
-              paddingHorizontal: 3,
-            }}
-          >
-            CC
-          </Text>
-        )}
+        <Icon size={24} color={fill ? 'white' : selected ? colors.background : colors.text} />
       </View>
       <Text style={{ color: colors.text, fontWeight: '500', fontSize: 13 }}>{label}</Text>
     </Pressable>
@@ -1336,27 +1320,56 @@ export const VoiceSupportModal: React.FC<VoiceSupportModalProps> = ({
             </Text>
           )}
         </ScrollView>
-        <View
-          style={{
-            flexDirection: 'row',
-            justifyContent: 'space-evenly',
-            paddingVertical: small ? 12 : 26,
-            paddingHorizontal: 8,
-          }}
-        >
-          {control(isMuted ? MicOff : Mic, isMuted ? 'Unmute' : 'Mute', handleToggleMute, isMuted)}
-          {control(
-            null,
-            'Captions',
-            () => {
+        <View style={{ paddingHorizontal: 8, paddingTop: 8, paddingBottom: small ? 12 : 26 }}>
+          <Pressable
+            accessibilityLabel="Captions"
+            accessibilityRole="switch"
+            aria-checked={liveCaptions}
+            onPress={() => {
               setLiveCaptions(!liveCaptions);
               setPartial('');
               if (liveCaptions && !monitorRef.current) cancelCaption();
-            },
-            liveCaptions,
-          )}
-          {control(speaker ? Volume2 : Volume1, 'Speaker', route, speaker)}
-          {control(PhoneOff, 'End', endCall, false, '#d63242')}
+            }}
+            style={{
+              ...centered,
+              alignSelf: 'center',
+              flexDirection: 'row',
+              gap: 8,
+              minHeight: 44,
+              paddingHorizontal: 16,
+              marginBottom: small ? 12 : 18,
+              borderRadius: 24,
+              backgroundColor: liveCaptions ? colors.accent : colors.surface,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '800',
+                color: liveCaptions ? colors.background : colors.text,
+                borderColor: liveCaptions ? colors.background : colors.text,
+                borderWidth: 1.5,
+                borderRadius: 4,
+                paddingHorizontal: 3,
+              }}
+            >
+              CC
+            </Text>
+            <Text
+              style={{
+                fontSize: 14,
+                fontWeight: '600',
+                color: liveCaptions ? colors.background : colors.text,
+              }}
+            >
+              Captions
+            </Text>
+          </Pressable>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-evenly' }}>
+            {control(isMuted ? MicOff : Mic, isMuted ? 'Unmute' : 'Mute', handleToggleMute, isMuted)}
+            {control(PhoneOff, 'End', endCall, false, '#d63242')}
+            {control(speaker ? Volume2 : Volume1, 'Speaker', route, speaker)}
+          </View>
         </View>
         {picker && (
           <AssistantPicker
