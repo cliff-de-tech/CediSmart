@@ -72,7 +72,7 @@ export function useAccountSync() {
         if (session.signal.aborted || !current(owner)) return;
         if (data.owner !== owner || !data.cursor) throw new Error('Invalid session');
         if (previous && previous.ledger !== data.ledger) {
-          for (const name of ['accounts','transactions','budgets','reports','dashboard','support-insights']) {
+          for (const name of ['accounts','transactions','categories','budgets','reports','dashboard','support-insights']) {
             void client.invalidateQueries({ queryKey: [name] });
           }
         }

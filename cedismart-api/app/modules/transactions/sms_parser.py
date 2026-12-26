@@ -11,6 +11,8 @@ class ParsedSMS(TypedDict):
     description: str
     reference_id: str
     new_balance: float | None
+    classification_purpose: str
+    party_number: str | None
 
 
 _SENDERS = {
@@ -98,6 +100,29 @@ def parse_sms(sender: str, body: str) -> ParsedSMS | None:
     if party:
         name = re.sub(r"\s+on\s+\d{4}-\d{2}-\d{2}.*$", "", party[1]).strip()
         description += (" from " if income else " to ") + name
+    # Purpose text is used locally and never saved as additional raw SMS.
+    # Limit to a labelled purpose or an explicit purchase/payment phrase.
+    purpose_match = re.search(
+        r"\b(?:purpose|payment for|reference)\s*[:=-]?\s*([^.;]{1,100})", text, re.I
+    )
+    purpose = purpose_match[1].strip() if purpose_match else ""
+    if re.fullmatch(r"[\d\W]+", purpose):
+        purpose = ""
+    after_action = text[action.end() :]
+    party_window = re.split(
+        r"\b(?:your|current|available|new|transaction|fee|balance|reference|charges?)\b",
+        after_action,
+        maxsplit=1,
+        flags=re.I,
+    )[0][:160]
+    party_number = re.search(r"(?<!\d)(?:\+?233\d{9}|0\d{9})(?!\d)", party_window)
+    # Actual explicit action phrases (e.g. 'airtime purchase') are evidence,
+    # unlike generic provider footer text.
+    action_window = text[max(0, action.start() - 40) : action.end()]
+    if re.search(
+        r"\b(?:airtime|data bundle|salary|payroll|refund|insurance premium)\b", action_window, re.I
+    ):
+        purpose += " " + action_window
     return {
         "amount": amount,
         "fee": fee,
@@ -105,4 +130,6 @@ def parse_sms(sender: str, body: str) -> ParsedSMS | None:
         "description": description[:255],
         "reference_id": reference[1],
         "new_balance": new_balance,
+        "classification_purpose": purpose[:200],
+        "party_number": party_number[0] if party_number else None,
     }
