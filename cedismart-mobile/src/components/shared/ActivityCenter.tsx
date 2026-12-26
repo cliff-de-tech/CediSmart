@@ -13,6 +13,9 @@ import type { BudgetWarning } from '../../utils/budgetPresentation';
 import { appVersion, checkForUpdates } from '../../services/appUpdates';
 
 const changes = [
+  ['Meet your assistants', 'Tap the mascot to switch between Akosua, Kwame and Esi. Hold a portrait to make it your default on this device.'],
+  ['Hands-free calls', 'Tap the phone to talk. Captions are optional, and you can mute, change speakers or minimize the call. Your conversation continues in chat.'],
+  ['Chat reactions and dictation', 'Double-tap a message to add a heart or hold it for more reactions. Tap the mic to dictate and review a draft before sending.'],
   ['Optional AI assistant pilot', 'Settings > Security includes a private, read-only financial insights pilot. Only invited profiles can create a revocable access key; no account credentials, raw transactions, SMS or payment permissions are shared.'],
   ['Better Android notifications', 'CediSmart has its own status-bar icon. Successfully synced wallet transactions can show a pop-up and sound, subject to Android notification settings. Pending sync reminders stay quiet. Manage wallet sync notifications in Settings.'],
   ['Less clutter in Settings', 'Four section shortcuts appear by default. Tap See more to reveal all sections, or See less to collapse them.'],
