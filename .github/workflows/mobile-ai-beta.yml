@@ -1,0 +1,83 @@
+name: Build internal CediSmart Beta
+on:
+  push:
+    branches: [feature/lamar-ai-experience]
+    paths: [.github/workflows/mobile-ai-beta.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  beta:
+    if: github.repository == 'cliff-de-tech/CediSmart' && contains(github.event.head_commit.message, '[beta-apk]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: cedismart-mobile
+    env:
+      CEDISMART_VARIANT: beta
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: cedismart-mobile/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Check the standalone beta identity
+        run: |
+          set -euo pipefail
+          npx expo config --type public --json | jq -e '
+            .name == "CediSmart Beta" and .android.package == "com.cedismart.app.beta" and
+            .updates.requestHeaders["expo-channel-name"] == "ai-beta"'
+          node --test tests/beta.test.cjs
+          npm install --global eas-cli@28.5.0 --no-fund --no-audit
+      - name: Build the signed internal APK on Expo
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${EXPO_TOKEN:?Expo connection required}"
+          eas build --platform android --profile beta --non-interactive --wait --json \
+            > "$RUNNER_TEMP/beta.json" 2> >(sed -u -E 's@https?://[^ ]+@[link omitted]@g' >&2)
+      - name: Protect the internal download address on this public repository
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/recipient.crt" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIELzCCApegAwIBAgIUHdUENaetI9OFLC4L/BEAKxguPKEwDQYJKoZIhvcNAQEL
+          BQAwJzElMCMGA1UEAwwcQ2VkaVNtYXJ0IEJldGEgYnVpbGQgcmVjZWlwdDAeFw0y
+          NjEyMjYxMDA1MzJaFw0yNzAxMDIxMDA1MzJaMCcxJTAjBgNVBAMMHENlZGlTbWFy
+          dCBCZXRhIGJ1aWxkIHJlY2VpcHQwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGK
+          AoIBgQDkwfT3cOfxbW/79avkgmHdDfymQCr9knuAA/oKmcedZB36NoKYP1W9T6B1
+          6CWnN79oBtUe33orB4RVCBKxQoaHlq+jFObDcYRuIBgfRHghjIF6VGyl5ANZH6pM
+          mA51kad9S1l17JwgfbWLr6uBuNuJqGCaR3qtVBlwFrsSkvPFGZ1nzJylb6KAqpvm
+          hO551Z6gEkI7ddHFxdfaro7qG1HCehIJw0Z5A43RHW7cxrf+Lgg2RZ2iFIzH0gio
+          FvF1mSTdxpPgZ6vkw50k3C//RSxJwhMnaEodQSXOOkAhWs58x3QInOoMFyfF5Ktq
+          TJ4S9CSk2cWlDxDWqyZT8ZWJR70hAUGvAGtBZwoKdRM8sjYLdUo2Ix06FQJ4R43j
+          Mg1l0OkfAJS/ed3tBoB+pJ2MXN+7mJxug1bJXJSr+YEsbkH43H494iwrYmfYg92F
+          EMWKpgoiIeeLTkbaZSugglpjgnXWpE2KgCqKJKS1n06Kse9IwGA0NYQpKMI1AsCV
+          ofmRaU8CAwEAAaNTMFEwHQYDVR0OBBYEFHlQYL6CN8LJWKJVlGuVpWFnbWy6MB8G
+          A1UdIwQYMBaAFHlQYL6CN8LJWKJVlGuVpWFnbWy6MA8GA1UdEwEB/wQFMAMBAf8w
+          DQYJKoZIhvcNAQELBQADggGBADFbstj9NBxK3DIz2wVmQDc0giTLbYEwGUz3mwLa
+          4BknjxmJ4ZkyWysjZ5nocYwNiA944n2sNygXlA80neI5H4yM8yu7Jm6dPi4rwHAN
+          XyvCGaTs2iI1hc9yZ+rkK2w6W9BvvTseoUg2/LkbuSfIhUkmafHz7R3Fl9tjMl4D
+          PFX0r/BjumbokAKu4tbGE0tb9Icq/LpwZ8/KFiP47gt5lIsK/RdGUuGUKzsiTSs7
+          w6jJgMmnE2tFKndMAsuUAukadlgLGRSDFL9aiWYenzyRPRS6jtdHLYCG0eqvgcra
+          y7uHQnE/fOnj9eylt7fjLLXmVk4vQo0E13C6GyvuUKrvxtup6odnw87IJVDjwqBm
+          G1UmgSWsyQmIB9J6ZGRt8SVY5Nq/MLHCXWUh1xbG+ErKmcf5OQBQ38483TDBYE0r
+          MstMvW4GYY0+qHnd0Ibmi2gCXwgKbiy1NDx4QTi+PdjQ5vgfgTe3qJxVKjEIL1jt
+          FnkaN9V0cRjOymAtRhbpWJznaw==
+          -----END CERTIFICATE-----
+          CERT
+          jq -er '.[0] | select(.status == "FINISHED" and .buildProfile == "beta") | .artifacts.buildUrl' "$RUNNER_TEMP/beta.json" |
+            openssl cms -encrypt -aes-256-cbc -outform DER -out "$RUNNER_TEMP/beta.cms" "$RUNNER_TEMP/recipient.crt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beta-receipt
+          path: ${{ runner.temp }}/beta.cms
+          retention-days: 1
+          if-no-files-found: error
