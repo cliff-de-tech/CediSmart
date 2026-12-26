@@ -56,7 +56,7 @@ export function SupportInsights({ userId, colors: c, initial, onPrompt }: Props)
       {expanded && <View style={[styles.tabs, { backgroundColor: c.userBubble }]}>
         {(['Spending', 'Trends', 'Budgets'] as const).map(tab => (
           <TouchableOpacity key={tab} accessibilityRole="tab" accessibilityState={{ selected: mode === tab }}
-            style={[styles.tab, mode === tab && { backgroundColor: '#07634f' }]}
+            style={[styles.tab, mode === tab && { backgroundColor: '#0d631b' }]}
             onPress={() => { setSelected(null); setMode(tab); }}>
             <Text adjustsFontSizeToFit numberOfLines={1} style={{ color: mode === tab ? '#fff' : c.text, fontWeight: '600', fontSize: 13 }}>{tab}</Text>
           </TouchableOpacity>

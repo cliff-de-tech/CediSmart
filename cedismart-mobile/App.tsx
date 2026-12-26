@@ -13,6 +13,7 @@ import { useColorScheme } from 'nativewind';
 import { useThemeStore } from './src/stores/themeStore';
 import { useAuthStore } from './src/stores/authStore';
 import { discardLegacyReadCache, isFinancialQuery, isPersistableForProfile, loadProfileReadCache, queryOwner, saveProfileReadCache } from './src/services/profileReadCache';
+import { FloatingCallBar } from './src/components/voice/FloatingCallBar';
 import RootNavigator from './src/navigation/RootNavigator';
 import { ClerkProviderWrapper } from './src/providers/ClerkProvider';
 import apiClient from './src/api/client';
@@ -116,6 +117,7 @@ export default function App() {
               <StatusBar style={theme === 'dark' ? 'light' : 'dark'} />
               <WalletSync />
               <RootNavigator />
+              <FloatingCallBar />
             </AccessibilityPreferencesProvider>
           </SafeAreaProvider>
         </QueryClientProvider>

@@ -17,6 +17,7 @@ export interface VoicePlaybackFeedback {
 }
 
 class VoiceService {
+  earpiece = false;
   private isSpeaking = false;
   private generation = 0;
   private activePlayer: AudioPlayer | null = null;
@@ -67,11 +68,11 @@ class VoiceService {
       else { feedback?.onProgress?.(1); onDone?.(); }
     };
     try {
-      // Restore loudspeaker playback and ensure exclusive audio focus (doNotMix) at maximum gain
+      // Keep the selected call route when switching from recording to playback.
       await setAudioModeAsync({
-        allowsRecording: false,
+        allowsRecording: this.earpiece,
         playsInSilentMode: true,
-        shouldRouteThroughEarpiece: false,
+        shouldRouteThroughEarpiece: this.earpiece,
         interruptionMode: 'doNotMix',
       });
       if (generation !== this.generation) return;

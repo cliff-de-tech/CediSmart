@@ -423,3 +423,39 @@ test('old local lines stay before a rolling cloud window', () => {
   const remote = [{id:'a',messages:[{id:'middle'},{id:'newest'}]}];
   assert.equal(reconcile(local,remote)[0].messages.map(m=>m.id).join(','),'older,middle,newest');
 });
+
+test('assistant reactions are limited to explicit social messages and milestones', () => {
+  const { assistantReaction, isAssistant, durationLabel } = loadTS('src/services/assistant.ts');
+  assert.equal(assistantReaction('Thank you, Akosua!', 'akosua'), '❤️');
+  assert.equal(assistantReaction('Medaase', 'kwame'), '🙌');
+  assert.equal(assistantReaction('I finally hit my savings goal! 🎉', 'esi'), '🎉');
+  for (const text of ['Thanks but I lost money', 'I didn’t hit my savings goal', 'Save GHS 50', 'Transfer failed', 'My PIN is locked']) {
+    assert.equal(assistantReaction(text, 'esi'), undefined);
+  }
+  assert.equal(isAssistant('kwame'), true);
+  assert.equal(isAssistant('constructor'), false);
+  assert.equal(durationLabel(75), '01:15');
+  assert.equal(durationLabel(3602), '60:02');
+});
+
+test('local reactions and call details survive reconciliation without entering prompts or cloud text', () => {
+  const { supportHistory } = loadTS('src/services/supportUi.ts');
+  const messages = [
+    { id: 'user_1', role: 'user', content: 'Hi', assistantReaction: '👋' },
+    { id: 'ai_2', role: 'model', content: 'Hello', reaction: '👍' },
+    { id: 'call_3', role: 'model', content: 'Call ended', call: { ids: ['user_1', 'ai_2'], seconds: 65 } },
+  ];
+  const cloud = transcript(messages);
+  assert.equal(cloud.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(supportHistory(messages))), [
+    { role: 'user', content: 'Hi' }, { role: 'model', content: 'Hello' },
+  ]);
+  assert.equal(JSON.stringify(cloud).includes('Reaction'), false);
+  assert.equal(JSON.stringify(cloud).includes('reaction'), false);
+  const later = { id: 'user_4', role: 'user', content: 'New question' };
+  const merged = reconcile([{ id: 'thread', messages }], [{ id: 'thread', messages: [...cloud, later] }]);
+  assert.equal(merged[0].messages[3].id, later.id);
+  assert.equal(merged[0].messages[0].assistantReaction, '👋');
+  assert.equal(merged[0].messages[1].reaction, '👍');
+  assert.equal(merged[0].messages[2].call.seconds, 65);
+});

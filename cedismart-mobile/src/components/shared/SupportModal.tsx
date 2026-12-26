@@ -37,11 +37,11 @@ import {
   X,
   ArrowUp,
   ArrowDown,
+  PanelLeft,
+  AudioLines,
   ChevronDown,
   ChevronUp,
-  PanelLeft,
   Edit3,
-  Copy,
   Check,
   Sparkles,
   AlertCircle,
@@ -60,11 +60,9 @@ import {
   RotateCcw,
   Search,
   Trash2,
-  AudioLines,
   Mic,
   Volume2,
   Square,
-  CheckCheck,
   Eye, EyeOff, Pin, PinOff, Reply,
   Landmark,
   ImageIcon,
@@ -84,7 +82,11 @@ import { ReplyGesture } from './ReplyGesture';
 import { streamReply } from '../../services/supportStream';
 import { privateText, topicFor, suggestions } from '../../services/liveSupport';
 import { SupportInsights } from './SupportInsights';
-import { SupportHeader } from './SupportHeader';
+import { AssistantButton, AssistantPicker, palette, lift, circle } from './AssistantKit';
+import { CallSummary, Dictation, MessageMenu, Reaction, Typing } from './ChatExtras';
+import { useMiniCall } from '../voice/FloatingCallBar';
+import { assistantReaction, isAssistant } from '../../services/assistant';
+import { Home, LayoutGrid, Phone, AlignLeft } from 'lucide-react-native';
 import { proposalWallet, resolveProposal, restoreSessions, supportHistory, voiceText } from '../../services/supportUi';
 import { VOICE_SYNTHESIS_TIMEOUT_MS } from '../../services/voiceSession';
 import { voiceService } from '../../services/voiceService';
@@ -186,6 +188,9 @@ export type ActionTag =
 
 export interface Message {
   id: string;
+  reaction?: string;
+  assistantReaction?: string;
+  call?: { since: number; seconds: number; persona: VoicePersona; ids: string[] };
   role: 'user' | 'model';
   content: string;
   imageUri?: string;
@@ -416,7 +421,7 @@ const parseMarkdown = (text: string, color: string) => {
       return (
         <Text
           key={lineIndex}
-          selectable={true}
+
           style={{ color, fontSize, lineHeight: fontSize + 8, fontWeight: '600', marginTop: 12, marginBottom: 6 }}
         >
           {parseInlineStyles(content)}
@@ -430,8 +435,8 @@ const parseMarkdown = (text: string, color: string) => {
       const content = listMatch[3];
       return (
         <View key={lineIndex} className="flex-row items-start mb-1" style={{ marginLeft: indent + 6 }}>
-          <Text selectable={true} style={[chatStyles.messageText, { color }]} className="mr-2">•</Text>
-          <Text selectable={true} style={[chatStyles.messageText, { color }]} className="flex-1 font-body">
+          <Text  style={[chatStyles.messageText, { color }]} className="mr-2">•</Text>
+          <Text  style={[chatStyles.messageText, { color }]} className="flex-1 font-body">
             {parseInlineStyles(content)}
           </Text>
         </View>
@@ -445,8 +450,8 @@ const parseMarkdown = (text: string, color: string) => {
       const content = numListMatch[3];
       return (
         <View key={lineIndex} className="flex-row items-start mb-1" style={{ marginLeft: indent + 6 }}>
-          <Text selectable={true} style={[chatStyles.messageText, { color }]} className="mr-2 font-bold">{index}.</Text>
-          <Text selectable={true} style={[chatStyles.messageText, { color }]} className="flex-1 font-body">
+          <Text  style={[chatStyles.messageText, { color }]} className="mr-2 font-bold">{index}.</Text>
+          <Text  style={[chatStyles.messageText, { color }]} className="flex-1 font-body">
             {parseInlineStyles(content)}
           </Text>
         </View>
@@ -456,7 +461,7 @@ const parseMarkdown = (text: string, color: string) => {
     return (
       <Text
         key={lineIndex}
-        selectable={true}
+
         style={[chatStyles.messageText, { color }]}
         className="font-body"
       >
@@ -479,8 +484,16 @@ function prepareMessage(message: Message): Message {
 }
 
 export const SupportModal: React.FC<SupportModalProps> = props => {
+  return props.visible ? <VisibleSupport {...props} /> : null;
+};
+
+const VisibleSupport: React.FC<SupportModalProps> = props => {
   const owner = useAuthStore(state => state.user?.id);
-  if (!props.visible) return null;
+  const [redirect] = useState(() => useMiniCall.getState().call);
+  useEffect(() => {
+    if (redirect) { props.onClose(); redirect.restore(); }
+  }, [redirect]);
+  if (redirect) return null;
   return <SupportConversation key={JSON.stringify([owner, props.phone, props.supportType])} {...props} />;
 };
 
@@ -496,15 +509,13 @@ const SupportConversation: React.FC<SupportModalProps> = ({
 }) => {
   const theme = useThemeStore((state) => state.theme);
   const isDark = theme === 'dark';
-  const colors = {
-    background: isDark ? '#071d19' : '#f6f9f7',
-    surface: isDark ? '#12352d' : '#ffffff',
-    text: isDark ? '#effbf4' : '#10352c',
-    muted: isDark ? '#b6cec7' : '#526d64',
-    border: isDark ? '#305448' : '#dce6df',
-    accent: isDark ? '#78e9bc' : '#07634f',
-    userBubble: isDark ? '#20493e' : '#e8f3ee',
-  };
+  const colors = palette(isDark);
+  const [chartId, setChartId] = useState('');
+  const [picker, setPicker] = useState(false);
+  const [dictating, dictate] = useState(false);
+  const [renaming, rename] = useState<{ id: string; title: string } | null>(null);
+  const [selectedId, selectMessage] = useState('');
+  const lastTap = useRef({id:'', at:0});
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const navProp = useNavigation<any>();
@@ -561,6 +572,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const display = (text: string) => privateText(text || '', hidden);
   const togglePrivacy = () => {
     stopSpeech();
+    if (!hidden) dictate(false);
     if (user) privacy.toggle();
     else setLocalHidden(value => !value);
   };
@@ -577,7 +589,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   const [showAllPrompts, setShowAllPrompts] = useState(false);
   const [compactHeader, setCompactHeader] = useState(false);
   const openVoice = () => {
-    if (request.current || voiceOpen.current || !isHistoryLoaded) return;
+    if (request.current || voiceOpen.current || !isHistoryLoaded || dictating || useMiniCall.getState().call) return;
     Keyboard.dismiss();
     stopSpeech();
     voiceOpen.current = true;
@@ -585,6 +597,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     setShowVoiceModal(true);
   };
   const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [attachmentsOnly, setAttachmentsOnly] = useState(false);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const isNearBottom = useRef(true);
@@ -647,6 +660,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   // Tri-Lingual & Autonomous CFO Controls
   const [language, setLanguage] = useState<'en' | 'pidgin' | 'twi'>('en');
   const [voicePersona, setVoicePersona] = useState<VoicePersona>('akosua');
+  const personaKey = 'cedismart_voice_persona_' + (owner || 'guest');
+  const chosePersona = useRef(false);
   const pilotKey = `cedismart_ai_autopilot_${user?.id || 'guest'}`;
   const [autoPilot, setAutoPilot] = useState<boolean>(false);
   const [deepAudit, setDeepAudit] = useState<boolean>(false);
@@ -664,18 +679,12 @@ const SupportConversation: React.FC<SupportModalProps> = ({
           AsyncStorage.getItem(pilotKey),
           AsyncStorage.getItem('cedismart_ai_deep_audit'),
           AsyncStorage.getItem('cedismart_ai_autospeak'),
-          AsyncStorage.getItem('cedismart_voice_persona'),
+          AsyncStorage.getItem(personaKey).then(value => value ?? AsyncStorage.getItem('cedismart_voice_persona')),
         ]);
         if (savedLang === 'en' || savedLang === 'pidgin' || savedLang === 'twi') {
           setLanguage(savedLang);
         }
-        if (
-          savedVoicePersona === 'akosua' ||
-          savedVoicePersona === 'kwame' ||
-          savedVoicePersona === 'esi'
-        ) {
-          setVoicePersona(savedVoicePersona);
-        }
+        if (isAssistant(savedVoicePersona) && !chosePersona.current) setVoicePersona(savedVoicePersona);
         if (savedAutoPilot !== null) setAutoPilot(!!user && supportType !== 'auth' && savedAutoPilot === 'true');
         if (savedDeepAudit !== null) setDeepAudit(savedDeepAudit === 'true');
         if (savedAutoSpeak !== null) setAutoSpeak(savedAutoSpeak === 'true');
@@ -886,7 +895,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   // Local history renders first. Import later updates only between turns.
   useEffect(() => {
     if (!visible || !owner || !isHistoryLoaded || loadedKey.current !== sessionsStorageKey ||
-        !Array.isArray(cloud.data) || cloud.data === cloudApplied.current || request.current ||
+        !Array.isArray(cloud.data) || cloud.data === cloudApplied.current || request.current || voiceOpen.current ||
         messages.some(m => m.status === 'sending')) return;
     const initial = !cloudApplied.current;
     cloudApplied.current = cloud.data;
@@ -918,7 +927,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
     setSessions(combined);
     setActiveSessionId(resume.id);
     setMessages(resume.messages);
-  }, [cloud.data, visible, isHistoryLoaded, owner, messages]);
+  }, [cloud.data, visible, isHistoryLoaded, owner, messages, showVoiceModal]);
 
   useEffect(() => {
     if (!isHistoryLoaded || !owner || !activeSessionId || loadedKey.current !== sessionsStorageKey ||
@@ -985,50 +994,35 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   };
 
   const replyTo = (message: Message) => {
-    if (request.current) return;
+    if (request.current || dictating) return;
     setQuote((message.role === 'model' ? voiceText(message.content) : message.content).slice(0, 600));
     Haptics.selectionAsync().catch(() => {});
     textInputRef.current?.focus();
   };
 
-  const handleMessagePress = (msg: Message) => {
-    if (hidden) { replyTo(msg); return; }
-    const isUser = msg.role === 'user';
-    const actions: { text: string; onPress?: () => void; style?: 'default' | 'cancel' | 'destructive' }[] = [
-      {
-        text: '📋 Copy Text',
-        onPress: () => {
-          Clipboard.setString(msg.role === 'model' ? voiceText(msg.content) : msg.content);
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        },
-      },
-    ];
-
-    if (isUser) {
-      actions.push({
-        text: '✏️ Edit Message',
-        onPress: () => {
-          setInput(msg.content);
-          textInputRef.current?.focus();
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-        },
-      });
-    }
-
-    if (!isUser) actions.push({ text: 'Reply', onPress: () => replyTo(msg) });
-    actions.push({
-      text: 'Cancel',
-      style: 'cancel' as const,
-    });
-
-    Alert.alert(
-      isUser ? 'Message Options' : 'AI Assistant Options',
-      'Choose an action for this message:',
-      actions
-    );
+  const selected = messages.find(m => m.id === selectedId);
+  const handleMessagePress = (msg:Message) => {
+    Keyboard.dismiss();
+    lastTap.current = {id:'',at:0};
+    selectMessage(msg.id);
+    Haptics.selectionAsync().catch(() => {});
+  };
+  const reactTo = (msg:Message, emoji:string) => {
+    selectMessage('');
+    setMessages(prev => prev.map(m => m.id === msg.id
+      ? {...m, reaction: emoji && m.reaction !== emoji ? emoji : undefined} : m));
+    Haptics.selectionAsync().catch(() => {});
+  };
+  const tapBubble = (msg:Message) => {
+    const at = Date.now();
+    if (lastTap.current.id === msg.id && at - lastTap.current.at < 310) {
+      reactTo(msg,'❤️');
+      lastTap.current = {id:'',at:0};
+    } else lastTap.current = {id:msg.id,at};
   };
 
   const handleSelectSession = (session: ChatSession) => {
+    setQuote('');
     choseThread.current = true;
     isNearBottom.current = true;
     setShowScrollToBottom(false);
@@ -1045,6 +1039,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
 
   const handleNewChat = () => {
     if (!isHistoryLoaded || request.current) return;
+    setQuote('');
     stopSpeech();
     setInput('');
     choseThread.current = true;
@@ -1582,7 +1577,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
 
   // Retry failed user message
   const handleRetryMessage = (failedMsg: Message) => {
-    if (request.current || !isHistoryLoaded) return;
+    if (request.current || dictating || !isHistoryLoaded) return;
     if ((failedMsg.imageUri || failedMsg.image_mime_type) && !failedMsg.image_base64) {
       setInput(failedMsg.content);
       Alert.alert('Reattach file', 'Add your attachment again before sending. Files are not saved in chat history.');
@@ -1683,7 +1678,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
       setMessages((prev) => {
         const updated = prev.map((m) =>
           m.id === targetMessageId
-            ? { ...m, status: 'sent' as const }
+            ? { ...m, status: 'sent' as const, assistantReaction: !m.imageUri && !m.quote ? assistantReaction(m.content, voicePersona) : undefined }
             : m
         );
         return [
@@ -1813,6 +1808,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   };
 
   const handleQuickPrompt = async (promptText: string) => {
+    if (dictating) return;
     Haptics.selectionAsync().catch(() => {});
     if (promptText === 'Paste MoMo SMS to Auto-Log') {
       const clip = await Clipboard.getString();
@@ -1833,20 +1829,24 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   };
 
   const openHistory = useCallback(() => {
-    if (request.current) return;
+    if (request.current || dictating) return;
     Keyboard.dismiss();
+    rename(null);
     setHistorySearch('');
     setShowHistoryModal(true);
-  }, []);
+  }, [dictating]);
 
-  const handleSelectPersona = useCallback(async (p: VoicePersona) => {
+  const handleSelectPersona = useCallback(async (p: VoicePersona, save = false) => {
+    chosePersona.current = true;
+    stopSpeech();
     setVoicePersona(p);
     Haptics.selectionAsync().catch(() => {});
+    if (!save) return;
     try {
-      await AsyncStorage.setItem('cedismart_voice_persona', p);
-    } catch {}
-  }, []);
-
+      await AsyncStorage.setItem(personaKey, p);
+      Alert.alert('Default assistant', VOICE_PERSONAS[p].name + ' will answer next time on this device.');
+    } catch { Alert.alert('Could not save the default assistant'); }
+  }, [personaKey, stopSpeech]);
   // Keyboard auto-scroll listener for Android and iOS
   useEffect(() => {
     const showSub = Keyboard.addListener(
@@ -1908,11 +1908,12 @@ const SupportConversation: React.FC<SupportModalProps> = ({
   };
 
   return (
+    <>
     <Modal
-      visible={visible}
-      animationType="slide"
+      visible={visible && !showVoiceModal}
+      animationType={Platform.OS === 'ios' ? 'none' : 'fade'}
       transparent={false}
-      onRequestClose={onClose}
+      onRequestClose={() => selected ? selectMessage('') : picker ? setPicker(false) : dictating ? dictate(false) : onClose()}
     >
       <View style={[chatStyles.screen, { backgroundColor: colors.background }]}>
         <KeyboardAvoidingView
@@ -1920,18 +1921,18 @@ const SupportConversation: React.FC<SupportModalProps> = ({
           keyboardVerticalOffset={0}
           style={chatStyles.screen}
         >
-          <SupportHeader mode="Chat" top={insets.top} onBack={onClose} onSwitch={openVoice}
-            disableSwitch={!isHistoryLoaded || chatMutation.isPending} compact={compactHeader}
-            onOptions={() => { Keyboard.dismiss(); setShowAttachMenu(true); }}>
-            <TouchableOpacity style={chatStyles.iconButton} onPress={togglePrivacy} accessibilityRole="button"
-              accessibilityLabel={hidden ? 'Show amounts' : 'Hide amounts'}>
-              {hidden ? <EyeOff size={20} color="#c3f7db" /> : <Eye size={20} color="#fff" />}
+          <View style={{paddingTop:insets.top+5, paddingHorizontal:20, paddingBottom:10, flexDirection:'row', justifyContent:'space-between',alignItems:'flex-start'}}>
+            <TouchableOpacity onPress={openHistory} disabled={!isHistoryLoaded || chatMutation.isPending || dictating}
+              style={{...circle(48,colors.surface), ...lift, marginTop:5}} accessibilityRole="button" accessibilityLabel="Open chat history">
+              <AlignLeft size={23} color={colors.text}/>
             </TouchableOpacity>
-            <TouchableOpacity onPress={openHistory} disabled={!isHistoryLoaded || chatMutation.isPending}
-              style={chatStyles.iconButton} accessibilityRole="button" accessibilityLabel="Open chat history">
-              <PanelLeft size={21} color="#fff" strokeWidth={1.7} />
+            <AssistantButton colors={colors} persona={voicePersona} motion={chatMutation.isPending?'thinking':playingId?'speaking':'idle'}
+              size={compactHeader ? 42 : 84} onOpen={()=>{Keyboard.dismiss();setPicker(true)}} onSelect={handleSelectPersona}/>
+            <TouchableOpacity onPress={openVoice} disabled={!isHistoryLoaded || chatMutation.isPending || dictating}
+              style={{...circle(48,colors.surface), ...lift, marginTop:5,opacity:(chatMutation.isPending || dictating) ? 0.45 : 1}} accessibilityRole="button" accessibilityLabel="Call assistant">
+              <Phone size={22} color={colors.text}/>
             </TouchableOpacity>
-          </SupportHeader>
+          </View>
 
           <View style={chatStyles.screen} {...historySwipe.panHandlers}>
             <ScrollView
@@ -1958,14 +1959,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                 <ActivityIndicator color={colors.accent} style={{ marginTop: 40 }} accessibilityLabel="Loading conversation" />
               ) : isWelcome ? (
                 <View style={chatStyles.welcome}>
-                  <View style={chatStyles.welcomeMark}>
-                    <Image
-                      source={require('../../../assets/cedismart_ai_logo.png')}
-                      style={chatStyles.welcomeLogo}
-                      resizeMode="cover"
-                      accessibilityLabel="CediSmart AI"
-                    />
-                  </View>
+
                   <Text style={[chatStyles.eyebrow, { color: colors.muted }]}>{welcomeGreeting}</Text>
                   <Text style={[chatStyles.welcomeTitle, { color: colors.text }]}>
                     {welcomeQuestion}
@@ -2008,6 +2002,13 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                   </View>
                 </View>
               ) : messages.filter((msg) => msg.id !== 'default_greeting').map((msg, index, thread) => {
+                if (msg.call) {
+                  const call = msg.call;
+                  return <View key={msg.id} style={chatStyles.messageGroup}>
+                    <CallSummary call={call} turns={thread} colors={colors} display={display}
+                      again={()=>{if(!request.current&&!dictating){void handleSelectPersona(call.persona);openVoice()}}}/>
+                  </View>;
+                }
                 const isUser = msg.role === 'user';
                 const stamp = messageTime(msg);
                 const previous = index > 0 ? messageTime(thread[index - 1]) : null;
@@ -2021,20 +2022,22 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                       </Text>
                     )}
                     {isUser ? (
-                      <View style={chatStyles.userMessage}>
+                      <View style={[chatStyles.userMessage, (msg.assistantReaction || msg.reaction) ? {marginTop:6} : null]}>
                         <TouchableOpacity
-                          onLongPress={() => handleMessagePress(msg)}
+                          onLongPress={() => {if(!dictating)handleMessagePress(msg)}}
                           delayLongPress={300}
                           activeOpacity={0.85}
-                          style={chatStyles.userBubble}
-                          accessibilityHint="Long press to copy or edit your message"
+                          onPress={()=>tapBubble(msg)}
+                          style={[chatStyles.userBubble,{backgroundColor:colors.outgoing}]}
+                          accessibilityHint="Long press for reactions and message options"
                         >
                           {!!msg.quote && <Text numberOfLines={2} style={chatStyles.quotedText}>{display(msg.quote)}</Text>}
                           {!hidden && msg.imageUri && !msg.image_mime_type?.startsWith('image/') && <Text style={{ color: '#caefde' }}>{msg.attachmentName || 'Attached file'}</Text>}
                           {!hidden && msg.imageUri && msg.image_mime_type?.startsWith('image/') && (
                             <Image source={{ uri: msg.imageUri }} style={chatStyles.messageImage} resizeMode="cover" accessibilityLabel="Attached image" />
                           )}
-                          <Text selectable style={[chatStyles.messageText, { color: '#fff' }]}>{display(msg.content)}</Text>
+                          <Text style={[chatStyles.messageText, { color: '#fff' }]}>{display(msg.content)}</Text>
+                          <Reaction message={msg} colors={colors} open={()=>handleMessagePress(msg)}/>
                         </TouchableOpacity>
                         {msg.status === 'failed' && (
                           <TouchableOpacity disabled={chatMutation.isPending} onPress={() => handleRetryMessage(msg)} style={chatStyles.retryButton} accessibilityRole="button">
@@ -2045,11 +2048,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                           </TouchableOpacity>
                         )}
                         {msg.stopped && <Text style={[chatStyles.deliveryStatus, { color: colors.muted }]}>Reply stopped · Check your ledger before resending.</Text>}
-                        {!msg.stopped && stamp && msg.status === 'sent' && (
-                          <View style={chatStyles.sentRow}>
-                            <Text style={{ fontSize: 11, color: colors.muted }}>{stamp.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true })}</Text>
-                            <View accessible accessibilityLabel="Sent"><CheckCheck size={15} color={colors.accent} /></View>
-                          </View>
+                        {!msg.stopped && msg.status === 'sent' && thread[index+1]?.role === 'model' && !thread[index+1].call && (
+                          <Text style={[chatStyles.deliveryStatus,{color:colors.muted}]}>Seen</Text>
                         )}
                         {msg.status === 'sending' && <Text style={[chatStyles.deliveryStatus, { color: colors.muted }]}>Sending…</Text>}
                       </View>
@@ -2059,34 +2059,14 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                           const { cleanText, proposedTxs, autonomousTxs, proposedBudgets } = parseAssistantInteractivePayloads(msg.content);
                           return (
                             <View>
-                              <View style={chatStyles.assistantRow}>
-                                <Image source={require('../../../assets/cedismart_ai_logo.png')} style={chatStyles.assistantLogo} />
-                                <Text style={{ flex: 1, color: colors.text, fontSize: 14, fontWeight: '600' }}>CediSmart</Text>
-                                <TouchableOpacity style={chatStyles.iconButton} accessibilityRole="button" accessibilityLabel="Reply to message" onPress={() => replyTo(msg)}>
-                                  <Reply color={colors.muted} size={18} />
-                                </TouchableOpacity>
-                                {!hidden && !!cleanText && (
-                                  <TouchableOpacity style={chatStyles.iconButton} accessibilityRole="button"
-                                    accessibilityLabel={copiedMessageId === msg.id ? 'Response copied' : 'Copy response'}
-                                    onPress={() => {
-                                      Clipboard.setString(cleanText);
-                                      setCopiedMessageId(msg.id);
-                                      Haptics.selectionAsync().catch(() => {});
-                                    }}>
-                                    {copiedMessageId === msg.id ? <Check size={18} color={colors.accent} /> : <Copy size={17} color={colors.muted} />}
-                                  </TouchableOpacity>
-                                )}
-                                {!hidden && !quiet && !!voiceText(cleanText) && (
-                                  <TouchableOpacity style={chatStyles.iconButton} accessibilityRole="button"
-                                    accessibilityLabel={playingId === msg.id ? 'Stop reading' : 'Read response aloud'}
-                                    onPress={() => playingId === msg.id ? stopSpeech() : void speakText(voiceText(cleanText), msg.id, true)}>
-                                    {playingId === msg.id ? <Square color={colors.accent} size={17} fill={colors.accent} /> : <Volume2 color={colors.text} size={19} />}
-                                  </TouchableOpacity>
-                                )}
-                              </View>
-                              <TouchableOpacity onLongPress={() => handleMessagePress(msg)} delayLongPress={300} activeOpacity={0.9}>
+                              {!!cleanText && <TouchableOpacity onLongPress={() => {if(!dictating)handleMessagePress(msg)}}
+                                onPress={()=>tapBubble(msg)} delayLongPress={300} activeOpacity={0.9}
+                                accessibilityHint="Long press for reactions and message options"
+                                style={[chatStyles.userBubble, {alignSelf:'flex-start',maxWidth:'86%',backgroundColor:colors.bubble,marginTop:msg.reaction?6:0}]}>
                                 {parseMarkdown(display(cleanText), colors.text)}
-                              </TouchableOpacity>
+                                <Reaction message={msg} colors={colors} open={()=>handleMessagePress(msg)}/>
+                              </TouchableOpacity>}
+                              {playingId===msg.id&&<TouchableOpacity onPress={stopSpeech} style={{padding:12}}><Text style={{color:colors.accent}}>Stop reading</Text></TouchableOpacity>}
 
                               {/* 1. Proposed Advisor Transaction Confirmation Cards */}
                               {hidden && !!(proposedTxs.length || autonomousTxs.length || proposedBudgets.length) &&
@@ -2106,7 +2086,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                       disabled={proposedTxs.some(
                                         (_, idx) => cardActionStates[`${msg.id}_tx_${idx}`] === 'saving'
                                       )}
-                                      style={[chatStyles.confirmAllBtn, { backgroundColor: '#07634f' }]}
+                                      style={[chatStyles.confirmAllBtn, { backgroundColor: '#0d631b' }]}
                                     >
                                       {proposedTxs.some(
                                         (_, idx) => cardActionStates[`${msg.id}_tx_${idx}`] === 'saving'
@@ -2357,7 +2337,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                                       <TouchableOpacity
                                         onPress={() => handleConfirmProposedBudget(cardKey, pbg)}
                                         disabled={state === 'saving'}
-                                        style={[chatStyles.cardPrimaryBtn, { backgroundColor: '#07634f' }]}
+                                        style={[chatStyles.cardPrimaryBtn, { backgroundColor: '#0d631b' }]}
                                       >
                                         {state === 'saving' ? (
                                           <ActivityIndicator size="small" color="white" />
@@ -2400,26 +2380,31 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                 );
               })}
 
-              {!isWelcome && lastMessage?.role === 'model' && !chatMutation.isPending && !showEscalate && <>
-                {!!user?.id && supportType !== 'auth' && !hidden && latestTopic &&
+              {!isWelcome && !lastMessage?.call && lastMessage?.role === 'model' && !chatMutation.isPending && !showEscalate && <>
+                {!!user?.id && supportType !== 'auth' && !hidden && latestTopic && chartId===lastMessage.id &&
                   <SupportInsights key={lastMessage.id} initial={latestTopic} userId={user.id} colors={colors} onPrompt={handleQuickPrompt} />}
-                <View style={chatStyles.actionRow}>
+                {latestTopic && <ScrollView horizontal style={{flexGrow:0}} showsHorizontalScrollIndicator={false} contentContainerStyle={{alignItems:"center",gap:8,paddingVertical:10}}>
+                  {!!user?.id && supportType !== 'auth' && !hidden && <TouchableOpacity accessibilityRole="button"
+                    accessibilityState={{expanded:chartId===lastMessage.id}} onPress={()=>setChartId(chartId===lastMessage.id?'':lastMessage.id)}
+                    style={[chatStyles.actionChip,{backgroundColor:colors.userBubble,borderColor:colors.userBubble,borderRadius:22}]}>
+                    <PieChart size={16} color={colors.accent}/>
+                    <Text style={{color:colors.accent,fontWeight:'600'}}>{chartId===lastMessage.id?'Hide chart':latestTopic+' chart'}</Text>
+                  </TouchableOpacity>}
                   {suggestions(lastMessage.content, supportType === 'auth').map(prompt =>
                     <TouchableOpacity key={prompt} accessibilityRole="button" onPress={() => handleQuickPrompt(prompt)}
                       style={[chatStyles.actionChip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                       <Text style={{ color: colors.accent, flexShrink: 1 }}>{prompt}</Text>
                     </TouchableOpacity>)}
-                </View>
+                </ScrollView>}
               </>}
 
               {chatMutation.isPending && !!streamText && (
-                <Text style={[chatStyles.messageText, { color: colors.text }]}>{display(streamText)}</Text>
+                <View style={[chatStyles.userBubble,{backgroundColor:colors.bubble,maxWidth:'86%'}]}>
+                  <Text style={[chatStyles.messageText, { color: colors.text }]}>{display(streamText)}</Text>
+                </View>
               )}
               {chatMutation.isPending && !streamText && (
-                <View style={chatStyles.thinking} accessibilityLiveRegion="polite">
-                  <ActivityIndicator size="small" color={colors.accent} />
-                  <Text style={{ color: colors.muted, fontSize: 14 }}>Thinking…</Text>
-                </View>
+                <Typing colors={colors}/>
               )}
 
               {/* Problem Reporting Card */}
@@ -2564,7 +2549,9 @@ const SupportConversation: React.FC<SupportModalProps> = ({
             )}
           </View>
 
-          <View style={[chatStyles.composerArea, { paddingBottom: Math.max(insets.bottom, 12), backgroundColor: colors.background }]}>
+          <View style={[chatStyles.composerArea, { paddingBottom: compactHeader?6:Math.max(insets.bottom, 8), backgroundColor: colors.background }]}>
+            {!!copiedMessageId && <Text accessibilityLiveRegion="polite" style={{color:colors.accent,textAlign:'center'}}>Copied</Text>}
+            {hidden && <TouchableOpacity onPress={togglePrivacy}><Text style={{color:colors.accent,textAlign:'center',padding:8}}>Amounts hidden · Show</Text></TouchableOpacity>}
             {(autoPilot || deepAudit || language !== 'en' || autoSpeak) && (
               <View style={chatStyles.activeModesBar}>
                 {autoPilot && (
@@ -2625,7 +2612,10 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                 <X size={17} color={colors.text} />
               </TouchableOpacity>
             </View>}
-            <View style={chatStyles.composer}>
+            {dictating ? <Dictation colors={colors} finish={text=>{
+              dictate(false);
+              if(text){setInput(text);setTimeout(()=>textInputRef.current?.focus(),120)}
+            }}/> : <View style={chatStyles.composer}>
               {attachedImage && (
                 <View style={chatStyles.attachmentPreview}>
                   {!hidden && attachedImage.mimeType.startsWith('image/')
@@ -2641,16 +2631,18 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                 </View>
               )}
               <View style={chatStyles.composerToolbar}>
-                <View style={[chatStyles.textField, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <View style={[chatStyles.textField, lift, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                   <TouchableOpacity
                     onPress={() => {
                       Haptics.selectionAsync().catch(() => {});
+                      Keyboard.dismiss();
+                      setAttachmentsOnly(true);
                       setShowAttachMenu(true);
                     }}
                     disabled={!isHistoryLoaded || chatMutation.isPending}
                     style={chatStyles.iconButton}
                     accessibilityRole="button"
-                    accessibilityLabel="Attachments and chat tools"
+                    accessibilityLabel="Add attachment"
                     accessibilityState={{ disabled: !isHistoryLoaded || chatMutation.isPending }}
                   >
                     <Plus size={23} color={colors.text} strokeWidth={1.7} />
@@ -2658,47 +2650,55 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                   <TextInput
                     ref={textInputRef}
                     style={[chatStyles.input, { color: colors.text }]}
-                    placeholder={attachedImage ? 'Ask about this attachment…' : 'Ask CediSmart…'}
+                    placeholder={attachedImage ? 'Ask about this attachment…' : 'Message '+VOICE_PERSONAS[voicePersona].name}
                     placeholderTextColor={colors.muted}
                     value={input}
                     onChangeText={setInput}
                     multiline
                     numberOfLines={Platform.OS === 'web' ? 1 : undefined}
                     textAlignVertical="center"
+                    textAlign={!input && !attachedImage ? 'center' : 'left'}
                     editable={isHistoryLoaded && !chatMutation.isPending}
                     accessibilityLabel="Message CediSmart AI"
                   />
+                  <TouchableOpacity
+                    onPress={input.trim() || attachedImage ? handleSend : ()=>{Keyboard.dismiss();stopSpeech();dictate(true)}}
+                    disabled={!isHistoryLoaded || chatMutation.isPending}
+                    style={{...circle(44,input.trim() || attachedImage ? colors.outgoing:'transparent'),marginRight:4}}
+                    accessibilityRole="button"
+                    accessibilityLabel={chatMutation.isPending ? 'Waiting for response' : input.trim() || attachedImage ? 'Send message' : 'Dictate message'}
+                  >
+                    {chatMutation.isPending ? <ActivityIndicator size="small" color={colors.accent} />
+                      : input.trim() || attachedImage ? <ArrowUp size={22} color="white" />
+                      : <Mic size={23} color={colors.text} />}
+                  </TouchableOpacity>
                 </View>
-                <TouchableOpacity
-                  onPress={input.trim() || attachedImage ? handleSend : openVoice}
-                  disabled={!isHistoryLoaded || chatMutation.isPending}
-                  style={[chatStyles.sendButton, { opacity: chatMutation.isPending ? 0.55 : 1 }]}
-                  accessibilityRole="button"
-                  accessibilityLabel={chatMutation.isPending ? 'Waiting for response' : input.trim() || attachedImage ? 'Send message' : 'Open voice chat'}
-                  accessibilityState={{ disabled: !isHistoryLoaded || chatMutation.isPending }}
-                >
-                  {chatMutation.isPending ? <ActivityIndicator size="small" color="white" />
-                    : input.trim() || attachedImage ? <ArrowUp size={22} color="white" />
-                    : <Mic size={23} color="white" />}
-                </TouchableOpacity>
               </View>
-            </View>
+            </View>}
+            {!compactHeader && !dictating && <View style={{flexDirection:'row',justifyContent:'space-evenly',alignItems:'center',marginTop:12}}>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Return to app" style={chatStyles.iconButton} onPress={onClose}><Home color={colors.muted} size={23}/></TouchableOpacity>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Latest message" onPress={scrollToLatest} style={{...circle(44,colors.userBubble),width:74}}><MessageSquare color={colors.accent} fill={colors.accent} size={22}/></TouchableOpacity>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Chat tools" style={chatStyles.iconButton} onPress={()=>{setAttachmentsOnly(false);setShowAttachMenu(true)}} disabled={!isHistoryLoaded||chatMutation.isPending}><LayoutGrid color={colors.muted} size={23}/></TouchableOpacity>
+            </View>}
           </View>
         </KeyboardAvoidingView>
-
+        {picker&&<AssistantPicker top={insets.top+(compactHeader?79:115)} colors={colors} persona={voicePersona} onSelect={handleSelectPersona} onDismiss={()=>setPicker(false)}/>}
+        {selected&&<MessageMenu message={selected} hidden={hidden} colors={colors} close={()=>selectMessage('')}
+          react={emoji=>reactTo(selected,emoji)} reply={()=>replyTo(selected)}
+          copy={()=>setCopiedMessageId(selected.id)} edit={()=>{setInput(selected.content);textInputRef.current?.focus()}}
+          playing={playingId===selected.id} speak={quiet?undefined:()=>playingId===selected.id?stopSpeech():void speakText(voiceText(selected.content),selected.id,true)}/>}
         <Modal visible={showAttachMenu} transparent animationType="fade" onRequestClose={() => setShowAttachMenu(false)}>
           <View style={chatStyles.sheetBackdrop}>
             <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={() => setShowAttachMenu(false)} accessibilityRole="button" accessibilityLabel="Dismiss chat tools" />
             <View style={[chatStyles.sheet, { backgroundColor: colors.surface, maxHeight: '90%', paddingBottom: Math.max(insets.bottom, 20) }]}>
               <View style={chatStyles.sheetHeader}>
-                <Text style={[chatStyles.sheetTitle, { color: colors.text }]}>AI Tools & Controls</Text>
+                <Text style={[chatStyles.sheetTitle, { color: colors.text }]}>{attachmentsOnly ? 'Add attachment' : 'Chat tools'}</Text>
                 <TouchableOpacity onPress={() => setShowAttachMenu(false)} style={chatStyles.iconButton} accessibilityRole="button" accessibilityLabel="Close chat tools">
                   <X size={20} color={colors.muted} />
                 </TouchableOpacity>
               </View>
               <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-                {/* 1. Media & Attachments */}
-                <Text style={[chatStyles.sheetSectionLabel, { color: colors.muted }]}>Media & Attachments</Text>
+                {attachmentsOnly ? (
                 <View style={chatStyles.attachmentOptions}>
                   {[
                     { label: 'Camera', icon: Camera, onPress: handleLaunchCamera },
@@ -2712,7 +2712,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                   ))}
                 </View>
 
-                {/* 2. Ghanaian Language / Dialect */}
+                ) : <>
                 <Text style={[chatStyles.sheetSectionLabel, { color: colors.muted, marginTop: 18 }]}>Language & Dialect</Text>
                 <View style={[chatStyles.segmentedPillContainer, { backgroundColor: isDark ? '#141a16' : '#f0f3f0', borderColor: colors.border }]}>
                   {[
@@ -2727,7 +2727,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                         onPress={() => handleSetLanguage(key as any)}
                         style={[
                           chatStyles.segmentedPillItem,
-                          isSelected && { backgroundColor: '#07634f', elevation: 1 },
+                          isSelected && { backgroundColor: '#0d631b', elevation: 1 },
                         ]}
                       >
                         <Text style={[
@@ -2741,34 +2741,13 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                   })}
                 </View>
 
-                {/* 3. AI CFO Persona */}
-                <Text style={[chatStyles.sheetSectionLabel, { color: colors.muted, marginTop: 18 }]}>AI Advisor Persona</Text>
-                <View style={[chatStyles.segmentedPillContainer, { backgroundColor: isDark ? '#141a16' : '#f0f3f0', borderColor: colors.border }]}>
-                  {(['akosua', 'kwame', 'esi'] as VoicePersona[]).map((pKey) => {
-                    const isSelected = voicePersona === pKey;
-                    const p = VOICE_PERSONAS[pKey];
-                    return (
-                      <TouchableOpacity
-                        key={pKey}
-                        onPress={() => void handleSelectPersona(pKey)}
-                        style={[
-                          chatStyles.segmentedPillItem,
-                          isSelected && { backgroundColor: '#07634f', elevation: 1 },
-                        ]}
-                      >
-                        <Text style={[
-                          chatStyles.segmentedPillText,
-                          { color: isSelected ? '#ffffff' : colors.text, fontWeight: isSelected ? '700' : '500' }
-                        ]}>
-                          {p?.name || pKey}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-                <Text style={{ fontSize: 12, color: colors.muted, marginTop: 6, paddingHorizontal: 4 }}>
-                  {VOICE_PERSONAS[voicePersona]?.name}: {VOICE_PERSONAS[voicePersona]?.desc} AI Companion
-                </Text>
+                <TouchableOpacity style={{paddingVertical:16,flexDirection:'row',alignItems:'center',gap:10}} onPress={togglePrivacy}>
+                  {hidden?<EyeOff color={colors.accent}/>:<Eye color={colors.accent}/>}
+                  <Text style={{color:colors.text,fontSize:16}}>{hidden?'Show amounts':'Hide amounts'}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={{paddingVertical:14,flexDirection:'row',alignItems:'center',gap:10}} onPress={()=>{setShowAttachMenu(false);setPicker(true)}}>
+                  <Volume2 color={colors.accent}/><Text style={{color:colors.text,fontSize:16}}>Assistant · {VOICE_PERSONAS[voicePersona].name}</Text>
+                </TouchableOpacity>
 
                 {/* 4. Autonomous AI Modes & Controls */}
                 <Text style={[chatStyles.sheetSectionLabel, { color: colors.muted, marginTop: 18 }]}>Autonomous CFO Controls</Text>
@@ -2853,6 +2832,7 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                     ))}
                   </View>
                 )}
+                </>}
               </ScrollView>
             </View>
           </View>
@@ -2942,6 +2922,16 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                   </View>
                 ) : historySessions.map((session) => {
                   const isActive = session.id === activeSessionId;
+                  if (renaming?.id === session.id && !hidden) return <View key={session.id} style={chatStyles.historyRow}>
+                    <TextInput autoFocus accessibilityLabel="Conversation title" maxLength={64} style={{flex:1,color:colors.text}} value={renaming.title}
+                      onChangeText={title=>rename({id:session.id,title})}/>
+                    <TouchableOpacity accessibilityLabel="Save title" style={chatStyles.iconButton} onPress={()=>{
+                      const title=renaming.title.trim();
+                      if(title)setSessions(prev=>prev.map(item=>item.id===session.id?{...item,title}:item));
+                      rename(null);
+                    }}><Check color={colors.accent} size={20}/></TouchableOpacity>
+                    <TouchableOpacity accessibilityLabel="Cancel rename" style={chatStyles.iconButton} onPress={()=>rename(null)}><X color={colors.muted} size={20}/></TouchableOpacity>
+                  </View>;
                   return (
                     <View key={session.id} style={[chatStyles.historyRow, { backgroundColor: isActive ? colors.userBubble : 'transparent' }]}>
                       <TouchableOpacity
@@ -2958,6 +2948,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
                           {new Date(session.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
                         </Text>
                       </TouchableOpacity>
+                      {!hidden&&<TouchableOpacity style={chatStyles.iconButton} accessibilityRole="button" accessibilityLabel="Rename conversation"
+                        onPress={()=>rename({id:session.id,title:session.title})}><Edit3 color={colors.muted} size={16}/></TouchableOpacity>}
                       <TouchableOpacity style={chatStyles.iconButton} accessibilityRole="button"
                         accessibilityLabel={session.pinned ? 'Unpin conversation' : 'Pin conversation'}
                         onPress={() => {
@@ -3040,9 +3032,10 @@ const SupportConversation: React.FC<SupportModalProps> = ({
           </View>
         </Modal>
 
-        {/* Voice shares the current chat and its history. */}
-        <VoiceSupportModal
-          visible={showVoiceModal}
+      </View>
+    </Modal>
+    {showVoiceModal && <VoiceSupportModal
+          visible
           quiet={quiet}
           onQuiet={setQuiet}
           hideAmounts={hidden}
@@ -3053,9 +3046,17 @@ const SupportConversation: React.FC<SupportModalProps> = ({
           autoPilot={autoPilot}
           deepAudit={deepAudit}
           supportType={supportType}
-          onClose={() => { voiceOpen.current = false; setShowVoiceModal(false); }}
+          onClose={call => {
+            voiceOpen.current = false;
+            setShowVoiceModal(false);
+            if(call?.ids.length) {
+              isNearBottom.current=true;
+              setMessages(prev=>[...prev,{id:'call_'+call.since, role:'model',content:'Call ended',call}]);
+            }
+          }}
           messages={messages}
           onAddMessage={(newMsg) => {
+            if(newMsg.role==='user')newMsg={...newMsg,assistantReaction:assistantReaction(newMsg.content,voicePersona)};
             if (newMsg.role === 'model') {
               if (newMsg.content.includes('[ESCALATE_REQUIRED]')) setShowEscalate(true);
               const { cleanText, actions } = extractActionsAndCleanText(newMsg.content.replace('[ESCALATE_REQUIRED]', ''));
@@ -3069,10 +3070,8 @@ const SupportConversation: React.FC<SupportModalProps> = ({
           userName={userName}
           phone={phone}
           initialContext={screenContext}
-          navigation={navigation || nav}
-        />
-      </View>
-    </Modal>
+        />}
+    </>
   );
 };
 
@@ -3082,18 +3081,13 @@ const chatStyles = StyleSheet.create({
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   headerTitle: { fontSize: 18, fontWeight: '600', letterSpacing: -0.4 },
   day: { textAlign: 'center', fontSize: 12, fontWeight: '500', marginBottom: 18 },
-  sentRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingTop: 5, paddingRight: 2 },
-  assistantRow: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 36 },
-  assistantLogo: { width: 26, height: 26, borderRadius: 13 },
   details: { gap: 10, marginVertical: 15 },
   detailRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   detailValue: { flex: 1, textAlign: 'right', fontWeight: '500', fontSize: 14 },
-  saveButton: { flexDirection: 'row', gap: 6, backgroundColor: '#06644e', borderRadius: 24, paddingHorizontal: 8 },
+  saveButton: { flexDirection: 'row', gap: 6, backgroundColor: '#0d631b', borderRadius: 24, paddingHorizontal: 8 },
   conversation: { flexGrow: 1, width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 20, paddingBottom: 16 },
   welcomeConversation: { justifyContent: 'center' },
   welcome: { paddingVertical: 8, alignItems: 'center' },
-  welcomeMark: { width: 76, height: 76, borderRadius: 38, borderWidth: 5, borderColor: "#81e1b34d", overflow: 'hidden', alignItems: 'center', justifyContent: 'center', marginBottom: 20 },
-  welcomeLogo: { width: 66, height: 66, borderRadius: 33 },
   eyebrow: { fontSize: 14, fontWeight: '500', marginBottom: 10 },
   welcomeTitle: { fontSize: 25, lineHeight: 31, fontWeight: '600', letterSpacing: -0.8, textAlign: 'center', maxWidth: 340 },
   welcomeSubtitle: { fontSize: 14, lineHeight: 21, textAlign: 'center', maxWidth: 300, marginTop: 12 },
@@ -3104,23 +3098,21 @@ const chatStyles = StyleSheet.create({
   messageGroup: { marginBottom: 16 },
   messageText: { fontSize: 16, lineHeight: 25 },
   userMessage: { alignSelf: 'flex-end', maxWidth: '86%', alignItems: 'flex-end' },
-  userBubble: { backgroundColor: '#08614c', borderRadius: 22, borderBottomRightRadius: 5, paddingHorizontal: 16, paddingVertical: 12 },
+  userBubble: { borderRadius: 23, paddingHorizontal: 16, paddingVertical: 12 },
   messageImage: { width: 190, maxWidth: '100%', height: 140, borderRadius: 14, marginBottom: 10 },
   deliveryStatus: { fontSize: 11, marginTop: 6, marginRight: 4 },
   retryButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 },
   actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   actionChip: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44, maxWidth: '100%' },
-  thinking: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12, marginBottom: 16 },
   scrollButton: { position: 'absolute', bottom: 12, alignSelf: 'center', width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   quotedText: { color: '#c3f7db', borderLeftWidth: 2, borderLeftColor: '#a9ebd0', paddingLeft: 9, marginBottom: 8, fontSize: 13 },
   quoteBar: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingLeft: 14, borderRadius: 16, marginBottom: 6 },
-  stopReply: { flexDirection: 'row', gap: 8, minHeight: 44, alignItems: 'center', justifyContent: 'center', alignSelf: 'center', backgroundColor: '#075644', paddingHorizontal: 18, borderRadius: 24, marginBottom: 8, elevation: 4 },
+  stopReply: { flexDirection: 'row', gap: 8, minHeight: 44, alignItems: 'center', justifyContent: 'center', alignSelf: 'center', backgroundColor: '#0d631b', paddingHorizontal: 18, borderRadius: 24, marginBottom: 8, elevation: 4 },
   composerArea: { paddingHorizontal: 12, paddingTop: 8 },
   composer: { width: '100%', maxWidth: 736, alignSelf: 'center', gap: 8 },
-  input: { flex: 1, minWidth: 0, fontSize: 15, lineHeight: 22, minHeight: 50, maxHeight: 120, paddingRight: 12, paddingVertical: 12 },
+  input: { flex: 1, minWidth: 0, lineHeight: 22, minHeight: 50, maxHeight: 120, paddingRight: 4, paddingVertical: 12, fontSize: 17 },
   composerToolbar: { flexDirection: 'row', alignItems: 'flex-end', gap: 10 },
   textField: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingLeft: 4, borderWidth: 1, borderRadius: 26 },
-  sendButton: { width: 52, height: 52, borderRadius: 26, backgroundColor: '#07634f', alignItems: 'center', justifyContent: 'center' },
   attachmentPreview: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 10, paddingTop: 8 },
   attachmentThumbnail: { width: 52, height: 52, borderRadius: 12 },
   historyBackdrop: { flex: 1, flexDirection: 'row', backgroundColor: 'rgba(0,0,0,0.45)' },
