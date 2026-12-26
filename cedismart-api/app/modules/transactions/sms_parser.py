@@ -1,7 +1,7 @@
 """Deterministic parsing for automatic wallet entries. Manual imports are separate."""
 
 import re
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 
 class ParsedSMS(TypedDict):
@@ -11,8 +11,8 @@ class ParsedSMS(TypedDict):
     description: str
     reference_id: str
     new_balance: float | None
-    classification_purpose: str
-    party_number: str | None
+    classification_purpose: NotRequired[str]
+    party_number: NotRequired[str | None]
 
 
 _SENDERS = {
