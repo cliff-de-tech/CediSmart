@@ -16,6 +16,13 @@ import { loadSmartCategories, SMART_PAGE_SIZE, smartCategoryQueryKey, smartNotic
 import { SmartCategoryReview } from './SmartCategoryReview';
 
 const changes = [
+  ['Clean animated character artwork', 'The CediSmart assistant characters use purpose-built vector body, connected limbs, eyes and mouth layers. This removes gaps and missing accessories while retaining state-specific poses, volume-driven speech and reduced-motion support.'],
+  ['Welcome to CediSmart', 'Each assistant answers a new call with their own professional introduction, using bundled voice audio. Switching assistants or returning to the app does not replay it.'],
+  ['More expressive assistants', 'Akosua, Kwame and Esi now blink, respond to your voice, show distinct listening and thinking expressions, and move more naturally while speaking. System reduced-motion preferences are respected.'],
+  ['Safer voice calls', 'Voice transaction retries preserve a single save reference. Uncertain saves ask you to check or retry safely, and calls stop capturing when the app leaves the foreground.'],
+  ['Meet your assistants', 'Tap the mascot to switch between Akosua, Kwame and Esi. Hold a portrait to make it your default on this device.'],
+  ['Hands-free calls', 'Tap the phone to talk. Captions are optional, and you can mute, change speakers or minimize the call. Your conversation continues in chat.'],
+  ['Chat reactions and dictation', 'Double-tap a message to add a heart or hold it for more reactions. Tap the mic to dictate and review a draft before sending.'],
   ['Smart wallet categories', 'CediSmart recognizes common payment purposes, creates useful missing categories, and remembers choices you explicitly save. Open the notification bell to see categorization notices, review uncertain payments, edit or undo the category without changing balances.'],
   ['Optional AI assistant pilot', 'Settings > Security includes a private, read-only financial insights pilot. Only invited profiles can create a revocable access key; no account credentials, raw transactions, SMS or payment permissions are shared.'],
   ['Better Android notifications', 'CediSmart has its own status-bar icon. Successfully synced wallet transactions can show a pop-up and sound, subject to Android notification settings. Pending sync reminders stay quiet. Manage wallet sync notifications in Settings.'],

@@ -22,7 +22,11 @@ export function AndroidSmsSetup() {
   const body = isDark ? 'text-gray-300' : 'text-gray-600';
 
   if (Platform.OS !== 'android' || !NativeModules.MomoSyncModule) {
-    return <Text className={body}>Open CediSmart on your Android phone to set up incoming SMS.</Text>;
+    return <Text className={body}>{
+      Platform.OS === 'android'
+        ? 'SMS sync is unavailable in this build. Use the regular CediSmart app for incoming SMS.'
+        : 'Open CediSmart on your Android phone to set up incoming SMS.'
+    }</Text>;
   }
 
   async function setup() {

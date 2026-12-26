@@ -1,5 +1,6 @@
 import { createAudioPlayer, AudioPlayer, setAudioModeAsync } from 'expo-audio';
 import * as FileSystem from 'expo-file-system/legacy';
+import { playbackLevel } from './mascotMotion';
 
 export interface VoiceAction {
   type: 'create_transaction' | 'check_balance' | 'check_budget' | 'navigate' | 'general_reply';
@@ -17,6 +18,7 @@ export interface VoicePlaybackFeedback {
 }
 
 class VoiceService {
+  earpiece = false;
   private isSpeaking = false;
   private generation = 0;
   private activePlayer: AudioPlayer | null = null;
@@ -34,6 +36,7 @@ class VoiceService {
     this.subscriptions = [];
     const player = this.activePlayer;
     this.activePlayer = null;
+    try { if (player?.isAudioSamplingSupported) player.setAudioSamplingEnabled(false); } catch {}
     try { player?.remove(); } catch {}
     const file = this.activeFile;
     this.activeFile = null;
@@ -67,11 +70,11 @@ class VoiceService {
       else { feedback?.onProgress?.(1); onDone?.(); }
     };
     try {
-      // Restore loudspeaker playback and ensure exclusive audio focus (doNotMix) at maximum gain
+      // Keep the selected call route when switching from recording to playback.
       await setAudioModeAsync({
-        allowsRecording: false,
+        allowsRecording: this.earpiece,
         playsInSilentMode: true,
-        shouldRouteThroughEarpiece: false,
+        shouldRouteThroughEarpiece: this.earpiece,
         interruptionMode: 'doNotMix',
       });
       if (generation !== this.generation) return;
@@ -97,6 +100,23 @@ class VoiceService {
       let started = false;
       let lastPosition = 0;
       let lastProgressAt = Date.now();
+      let lastSampleAt = -Infinity;
+      let lastLevelAt = -Infinity;
+      // Android may require recording permission for output sampling. Calls already
+      // request it explicitly; never request additional permissions here.
+      if (feedback?.onAudioLevel && player.isAudioSamplingSupported) {
+        try {
+          this.subscriptions.push(player.addListener('audioSampleUpdate', sample => {
+            if (generation !== this.generation || settled || !started) return;
+            const now = Date.now();
+            lastSampleAt = now;
+            if (now - lastLevelAt < 65) return;
+            lastLevelAt = now;
+            feedback.onAudioLevel?.(playbackLevel(sample.channels));
+          }));
+          player.setAudioSamplingEnabled(true);
+        } catch { /* Sampling unavailable: playback itself still works. */ }
+      }
       this.subscriptions.push(player.addListener('playbackStatusUpdate', (status) => {
         if (generation !== this.generation || settled) return;
         if (status.error) { finish(new Error(status.error)); return; }
@@ -112,6 +132,12 @@ class VoiceService {
           lastProgressAt = Date.now();
         }
         if (status.duration > 0) feedback?.onProgress?.(Math.min(1, status.currentTime / status.duration));
+        // Where output samples are unavailable, use a restrained playback-paced
+        // animation only while playing; real silence samples always take priority.
+        if (feedback?.onAudioLevel && Date.now() - lastSampleAt > 350) {
+          feedback.onAudioLevel(status.playing
+            ? .18 + .40 * Math.abs(Math.sin(status.currentTime * 13.7)) : 0);
+        }
         if (
           status.didJustFinish ||
           (status.duration > 0 && status.currentTime >= status.duration && !status.playing)

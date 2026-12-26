@@ -20,6 +20,15 @@
         "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY": "pk_test_Y3V0ZS13b2xmLTczLmNsZXJrLmFjY291bnRzLmRldiQ"
       }
     },
+    "beta": {
+      "extends": "preview",
+      "channel": "ai-beta",
+      "environment": "preview",
+      "env": {
+        "CEDISMART_VARIANT": "beta",
+        "CEDISMART_APK_INSTALLER": "0"
+      }
+    },
     "production": {
       "channel": "production",
       "android": {
