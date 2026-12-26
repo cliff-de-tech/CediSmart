@@ -1,6 +1,7 @@
 import { visibleSettingsSections, sectionScrollOffset, type SettingsSection } from '../../utils/settingsNavigation';
 import { useAccessibilityPreferences } from '../../providers/AccessibilityPreferences';
 import { loadMonthlyStatement, fetchTransactionPages } from '../../services/monthlyStatement';
+import { InsightsPilotModal } from '../../components/shared/InsightsPilotModal';
 import { ActivityCenter } from '../../components/shared/ActivityCenter';
 import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -193,6 +194,8 @@ const SettingsScreen = ({ navigation, route }: any) => {
     } finally { setRecoveringOffline(false); }
   };
   
+  const [insightsPilotVisible, setInsightsPilotVisible] = useState(false);
+  useEffect(() => { setInsightsPilotVisible(false); }, [user?.id]);
   const [isBiometricSupported, setIsBiometricSupported] = useState(false);
   const [isBiometricEnabled, setIsBiometricEnabled] = useState(false);
   const [isEditingName, setIsEditingName] = useState(false);
@@ -2034,7 +2037,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
           )}
 
           {/* Security Section */}
-          {matchesSearch('security', 'biometric', 'faceid', 'fingerprint', 'pin', 'password', 'auto-lock', 'lock') && (
+          {matchesSearch('security', 'biometric', 'faceid', 'fingerprint', 'pin', 'password', 'auto-lock', 'lock', 'assistant', 'composio', 'insights', 'integration') && (
           <View onLayout={recordSection('security')} className="mt-4">
             <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Security</Text>
             <SettingsGroup>
@@ -2065,9 +2068,17 @@ const SettingsScreen = ({ navigation, route }: any) => {
                 title="Auto-Lock Setting" 
                 value={getAutoLockLabel(appLockSetting)} 
                 onPress={handleAutoLockChange}
-                isLast
               />
+              {user?.id && <SettingItem
+                icon={ShieldCheck}
+                title="AI assistant integration"
+                value="Optional read-only pilot"
+                onPress={() => setInsightsPilotVisible(true)}
+                isLast
+              />}
             </SettingsGroup>
+            {user?.id && <InsightsPilotModal key={user.id} ownerId={user.id}
+              visible={insightsPilotVisible} dark={isDark} onClose={() => setInsightsPilotVisible(false)} />}
           </View>
           )}
 
