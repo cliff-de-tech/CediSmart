@@ -32,9 +32,12 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Starting CediSmart API [env=%s]", settings.ENVIRONMENT)
     await init_redis()
     logger.info("Redis connected.")
-    yield
+    try:
+        async with _app.state.insights_mcp.session_manager.run():
+            yield
+    finally:
+        await close_redis()
     # Shutdown
-    await close_redis()
     logger.info("Redis disconnected. Shutting down.")
 
 
@@ -63,6 +66,12 @@ def create_app() -> FastAPI:
 
     # -- Routers --
     _include_routers(app)
+
+    from app.modules.insights.gateway import make_gateway
+
+    insights_mcp, insights_http = make_gateway()
+    app.state.insights_mcp = insights_mcp
+    app.mount("/integrations", insights_http)
 
     # -- Attach slowapi limiter to app state (required for rate limiting) --
     from app.modules.auth.router import limiter
@@ -159,6 +168,10 @@ def _include_routers(app: FastAPI) -> None:
     from app.modules.reports.router import router as reports_router
 
     app.include_router(reports_router, prefix="/api/v1/reports", tags=["Reports"])
+
+    from app.modules.insights.router import router as insights_router
+
+    app.include_router(insights_router, prefix="/api/v1/insights", tags=["Insights"])
 
     from app.modules.support.router import router as support_router
     from app.modules.support.sync import router as sync_router

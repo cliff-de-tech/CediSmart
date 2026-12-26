@@ -1,5 +1,7 @@
 """Application settings loaded from environment variables via pydantic-settings."""
 
+from uuid import UUID
+
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -49,6 +51,15 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
     MISTRAL_API_KEY: str = ""
+
+    # --- Personal read-only MCP pilot (off unless an exact profile is configured) ---
+    INSIGHTS_PILOT_USER_ID: UUID | None = None
+    INSIGHTS_MCP_HOST: str = "cedismart-api.onrender.com"
+
+    @field_validator("INSIGHTS_PILOT_USER_ID", mode="before")
+    @classmethod
+    def empty_pilot_id(cls, value: object) -> object:
+        return None if value == "" else value
 
     # --- Clerk (Authentication) ---
     CLERK_SECRET_KEY: str = ""

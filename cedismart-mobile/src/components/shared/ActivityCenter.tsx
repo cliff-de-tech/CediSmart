@@ -13,6 +13,7 @@ import type { BudgetWarning } from '../../utils/budgetPresentation';
 import { appVersion, checkForUpdates } from '../../services/appUpdates';
 
 const changes = [
+  ['Optional AI assistant pilot', 'Settings > Security includes a private, read-only financial insights pilot. Only invited profiles can create a revocable access key; no account credentials, raw transactions, SMS or payment permissions are shared.'],
   ['Better Android notifications', 'CediSmart has its own status-bar icon. Successfully synced wallet transactions can show a pop-up and sound, subject to Android notification settings. Pending sync reminders stay quiet. Manage wallet sync notifications in Settings.'],
   ['Less clutter in Settings', 'Four section shortcuts appear by default. Tap See more to reveal all sections, or See less to collapse them.'],
   ['A cleaner Home', 'Home only shows a budget warning when spending approaches a limit. All budgets and the planned daily allowance now live in Budgets.'],
