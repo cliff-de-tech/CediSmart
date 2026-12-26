@@ -540,18 +540,14 @@ test('each assistant has its own short welcome and bundled audio', () => {
   assert.match(call, /playResponse\(CALL_INTRODUCTIONS\[persona\], introductions\[persona\], turn\)/);
 });
 
-test('articulated rig has complete independent limb masks and distinct closed-mouth states', () => {
+test('vector rig has independent gesture ranges and distinct closed-mouth states', () => {
   const { MASCOT_RIGS, rigPose } = loadTS('src/services/mascotRig.ts', {
     './mascotMotion': loadTS('src/services/mascotMotion.ts'),
   });
   assert.equal(MASCOT_RIGS.length, 3);
   for (let i = 0; i < MASCOT_RIGS.length; i++) {
     const r = MASCOT_RIGS[i];
-    assert.notEqual(r.left.clip, r.right.clip);
-    for (const part of [r.left, r.right]) {
-      assert.match(part.clip, /^M/);
-      assert.ok(part.clip.length > 300 && part.pivot.every(v => v >= 0 && v <= 1000));
-    }
+    assert.ok(r.gesture.every(v => v > 0));
     for (const state of ['idle', 'listening', 'thinking', 'muted']) {
       assert.equal(rigPose(state, .9, false, i).opening, 0, state + ' has a closed mouth');
     }
@@ -567,11 +563,16 @@ test('articulated rig has complete independent limb masks and distinct closed-mo
 
 test('mascot rendering uses an independent native transform per arm, not a single bouncing portrait', () => {
   const s = fs.readFileSync('src/components/shared/ArticulatedMascot.tsx', 'utf8');
-  assert.match(s, /rig\.left\.pivot/);
-  assert.match(s, /rig\.right\.pivot/);
-  assert.match(s, /clip=\{rig\.left\.clip\}/);
-  assert.match(s, /clip=\{rig\.right\.clip\}/);
-  assert.match(s, /clip=\{bodyClip\} inverse/);
+  assert.match(s, /joints\.left/);
+  assert.match(s, /joints\.right/);
+  assert.match(s, /<VectorArm index=\{index\} side="left"/);
+  assert.match(s, /<VectorArm index=\{index\} side="right"/);
+  assert.match(s, /<VectorCoinBody index=\{index\}/);
+  assert.doesNotMatch(s, /bodyClip|SvgImage|SpritePart|mask=/);
+  const art = fs.readFileSync('src/components/shared/VectorMascotArt.tsx', 'utf8');
+  assert.match(art, /export function VectorEyes/);
+  assert.match(art, /export function VectorMouth/);
+  assert.doesNotMatch(art, /SvgImage|assistants\.png/);
   assert.match(s, /useAccessibilityPreferences/);
   assert.match(s, /cancelAnimation\(phase\)/);
 });
