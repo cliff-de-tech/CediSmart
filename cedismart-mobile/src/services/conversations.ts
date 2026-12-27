@@ -5,7 +5,7 @@ export type CloudLine = Pick<Message, 'id' | 'role' | 'content'>;
 export type CloudChat = { id: string; messages: CloudLine[]; createdAt: number; updatedAt: number; pinned: boolean; deleted: boolean };
 
 export function transcript(messages: Message[]): CloudLine[] {
-  return messages.filter(m => m.id !== 'default_greeting' && !/^(err_|diag_|esc_|resolved_)/.test(m.id) && !m.stopped &&
+  return messages.filter(m => m.id !== 'default_greeting' && !/^(err_|call_|diag_|esc_|resolved_)/.test(m.id) && !m.stopped &&
     (!m.status || m.status === 'sent')).slice(-200).map(({ id, role, content }) => ({
       id, role, content: voiceText(content).replace(/^\[Attached: [^\]]+\]\s*/, '').slice(0, 16000).trim(),
     })).filter(m => !!m.content && !/^(data:|file:|content:)/i.test(m.content));
@@ -30,11 +30,23 @@ export function reconcile(local: ChatSession[], cloud: CloudChat[]): ChatSession
       m.id !== 'default_greeting' && pending.delete(m.id)) : [];
     const greeting = pending.get('default_greeting');
     pending.delete('default_greeting');
+    // A call card stays next to its last turn when later messages arrive from another device.
+    const ordered: Message[] = [...older, ...lines, ...pending.values()];
+    for (const card of [...pending.values()]) {
+      const lastId = card.call?.ids.at(-1);
+      if (!lastId) continue;
+      const anchor = ordered.findIndex(m => m.id === lastId);
+      const at = ordered.indexOf(card);
+      if (anchor >= 0 && at > anchor + 1) {
+        ordered.splice(at, 1);
+        ordered.splice(anchor + 1, 0, card);
+      }
+    }
     const title = thread.messages.find(m => m.role === 'user')?.content || 'Conversation';
     merged.set(thread.id, {
       id: thread.id, title: previous?.title || title.slice(0, 48), pinned: thread.pinned,
       createdAt: thread.createdAt, updatedAt: thread.updatedAt,
-      messages: [...(greeting ? [greeting] : []), ...older, ...lines, ...pending.values()],
+      messages: [...(greeting ? [greeting] : []), ...ordered],
     });
   }
   return [...merged.values()].sort((a,b) => b.updatedAt - a.updatedAt);

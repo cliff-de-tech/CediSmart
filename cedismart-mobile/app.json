@@ -2,7 +2,7 @@
   "expo": {
     "name": "CediSmart",
     "slug": "cedismart",
-    "version": "2.2.1",
+    "version": "2.3.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -18,7 +18,7 @@
     },
     "android": {
       "package": "com.cedismart.app",
-      "versionCode": 6,
+      "versionCode": 7,
       "permissions": ["RECORD_AUDIO"],
       "adaptiveIcon": {
         "backgroundColor": "#0d631b",

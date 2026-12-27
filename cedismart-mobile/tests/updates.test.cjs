@@ -783,3 +783,10 @@ test('wallet sync shows pending alerts offline before account queries resolve, t
   assert.ok(refreshed.includes('transactions'));
   dispose();
 });
+
+test('AI beta checks its Expo channel without fetching the shared preview APK', async () => {
+  const a = app({ channel: 'ai-beta', installer: { versionCode: 7 }, assets: [asset(8)] });
+  await a.automaticUpdateCheck();
+  await a.checkForUpdates(false);
+  assert.deepEqual(a.calls, ['check', 'fetch']);
+});

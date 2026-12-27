@@ -2,6 +2,7 @@ import { clearWalletSync } from '../services/walletSync';
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
+import { signupTourOwner } from '../utils/onboarding';
 
 /**
  * Auth state management for CediSmart with Multi-Account Switcher support.
@@ -38,9 +39,11 @@ interface AuthState {
   isAuthenticated: boolean;
   isLoading: boolean;
   savedAccounts: SavedAccount[];
+  postSignupTourOwner: string | null;
   
   // Actions
-  login: (user: User) => void;
+  login: (user: User, options?: { newAccount?: boolean }) => void;
+  completeWelcomeTour: (ownerId: string) => void;
   logout: () => void;
   updateUser: (user: Partial<User>) => void;
   setLoading: (isLoading: boolean) => void;
@@ -54,9 +57,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isAuthenticated: false,
   isLoading: true,
   savedAccounts: [],
+  postSignupTourOwner: null,
 
-  login: (user) => {
-    set({ user, isAuthenticated: true, isLoading: false });
+  login: (user, options) => {
+    set(state => ({ user, isAuthenticated: true, isLoading: false, postSignupTourOwner: signupTourOwner(state.postSignupTourOwner, user.id, options?.newAccount) }));
     AsyncStorage.setItem('cached_user_profile', JSON.stringify(user)).catch(() => {});
     
     // Auto-save the account to the device list (and update existing entries)
@@ -80,9 +84,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     saveAcc();
   },
   
+  completeWelcomeTour: (ownerId) => set(state => state.postSignupTourOwner === ownerId ? { postSignupTourOwner: null } : {}),
+
   logout: () => {
     clearWalletSync();
-    set({ user: null, isAuthenticated: false, isLoading: false });
+    set({ user: null, isAuthenticated: false, isLoading: false, postSignupTourOwner: null });
   },
   
   updateUser: (updatedFields) => 

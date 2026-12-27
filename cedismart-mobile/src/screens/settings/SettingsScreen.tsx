@@ -2,6 +2,8 @@ import { visibleSettingsSections, sectionScrollOffset, type SettingsSection } fr
 import { useAccessibilityPreferences } from '../../providers/AccessibilityPreferences';
 import { loadMonthlyStatement, fetchTransactionPages } from '../../services/monthlyStatement';
 import { InsightsPilotModal } from '../../components/shared/InsightsPilotModal';
+import { WelcomeTour } from '../../components/shared/WelcomeTour';
+import { WELCOME_PAGE } from '../../utils/onboarding';
 import { ActivityCenter } from '../../components/shared/ActivityCenter';
 import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -312,6 +314,10 @@ const SettingsScreen = ({ navigation, route }: any) => {
   const [feedbackType, setFeedbackType] = useState('feature_request'); // 'feature_request', 'suggestion', 'other'
   const [feedbackDescription, setFeedbackDescription] = useState('');
   const [isSubmittingFeedback, setIsSubmittingFeedback] = useState(false);
+
+  const [welcomePreviewVisible, setWelcomePreviewVisible] = useState(false);
+  const [welcomePreviewPage, setWelcomePreviewPage] = useState(WELCOME_PAGE);
+  const closeWelcomePreview = () => setWelcomePreviewVisible(false);
 
   // Guides & Web Documentation states
   const guideSheetRef = useRef<BottomSheet>(null);
@@ -2221,10 +2227,11 @@ const SettingsScreen = ({ navigation, route }: any) => {
           )}
 
           {/* Guides Section */}
-          {matchesSearch('guides', 'guide', 'how to use', 'docs', 'documentation', 'tutorial', 'momo', 'sms', 'auto-logging', 'safe-to-spend', 'budgets', '50/30/20', 'gestures', 'swipe', 'voice', 'offline', 'profiles', 'business', 'kyc') && (
+          {matchesSearch('guides', 'guide', 'how to use', 'docs', 'documentation', 'tutorial', 'momo', 'sms', 'auto-logging', 'safe-to-spend', 'budgets', '50/30/20', 'gestures', 'swipe', 'voice', 'offline', 'profiles', 'business', 'kyc', 'welcome', 'tour', 'onboarding') && (
           <View onLayout={recordSection('guides')} className="mt-4">
             <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Guides</Text>
             <SettingsGroup>
+              <SettingItem icon={BookOpen} title="Welcome tour" value="See how CediSmart helps you" onPress={() => { setWelcomePreviewPage(WELCOME_PAGE); setWelcomePreviewVisible(true); }} />
               <SettingItem
                 icon={Sparkles}
                 color="#10b981"
@@ -4125,6 +4132,9 @@ const SettingsScreen = ({ navigation, route }: any) => {
         </View>
       </Modal>
 
+      <Modal visible={welcomePreviewVisible} animationType={reduceMotion ? 'none' : 'fade'} presentationStyle="fullScreen" onRequestClose={closeWelcomePreview}>
+        {welcomePreviewVisible && <WelcomeTour page={welcomePreviewPage} onPage={next => next === WELCOME_PAGE ? closeWelcomePreview() : setWelcomePreviewPage(next)} onClose={closeWelcomePreview} onRegister={() => setWelcomePreviewPage(0)} onLogin={closeWelcomePreview} />}
+      </Modal>
       <SupportModal
         visible={isSupportModalVisible}
         onClose={() => setIsSupportModalVisible(false)}

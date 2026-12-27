@@ -1,0 +1,55 @@
+name: Publish internal CediSmart Beta OTA
+on:
+  push:
+    branches: [feature/lamar-ai-experience]
+    paths:
+      - .github/workflows/mobile-ai-beta-ota.yml
+      - cedismart-mobile/**
+
+permissions:
+  contents: read
+
+concurrency: cedismart-ai-beta-ota
+
+jobs:
+  beta-update:
+    if: github.repository == 'cliff-de-tech/CediSmart' && github.ref == 'refs/heads/feature/lamar-ai-experience' && contains(github.event.head_commit.message, '[beta-ota]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: cedismart-mobile
+    env:
+      CEDISMART_VARIANT: beta
+      CEDISMART_APK_INSTALLER: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: cedismart-mobile/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Verify compatible Beta identity and all mobile checks
+        run: |
+          set -euo pipefail
+          npx expo config --type public --json | jq -e '
+            .name == "CediSmart Beta" and .android.package == "com.cedismart.app.beta" and
+            .version == "2.3.0" and .android.versionCode == 7 and .runtimeVersion.policy == "appVersion" and
+            .updates.requestHeaders["expo-channel-name"] == "ai-beta"'
+          npx tsc --noEmit
+          node --test tests/*.test.cjs
+      - name: Configure EAS
+        run: npm install --global eas-cli@28.5.0 --no-fund --no-audit
+      - name: Publish only to the installed Beta runtime
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${EXPO_TOKEN:?Expo connection required}"
+          export EXPO_PUBLIC_API_URL="$(jq -er '.build.preview.env.EXPO_PUBLIC_API_URL' eas.json)"
+          export EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY="$(jq -er '.build.preview.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY' eas.json)"
+          eas update --platform android --channel ai-beta --environment preview \
+            --message "CediSmart Beta expressive assistants and safe voice recovery $GITHUB_SHA" --non-interactive
