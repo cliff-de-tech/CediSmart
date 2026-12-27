@@ -99,7 +99,7 @@ for root in [phone,coin]:
  root.select_set(True)
  for child in root.children:child.select_set(True)
 bpy.context.view_layer.objects.active=phone
-bpy.ops.export_scene.gltf(filepath=os.path.join(ASSETS,'cedi-product.glb'),export_format='GLB',use_selection=True,export_yup=False,export_materials='EXPORT',export_image_format='AUTO')
+if '--sequence' not in sys.argv: bpy.ops.export_scene.gltf(filepath=os.path.join(ASSETS,'cedi-product.glb'),export_format='GLB',use_selection=True,export_yup=False,export_materials='EXPORT',export_image_format='AUTO')
 # Render the same models for WebGL-free/reduced-bandwidth environments.
 def clone(root,name):
  n=empty(name)
@@ -119,4 +119,18 @@ area('Top edge',(0,5,-1),420,3,color=(1,.91,.76))
 area('Low front',(-1,-3,5),160,3,color=(1,.88,.64))
 world=bpy.context.scene.world;world.use_nodes=True;world.node_tree.nodes['Background'].inputs[0].default_value=(.24,.28,.25,1);world.node_tree.nodes['Background'].inputs[1].default_value=.48
 bpy.ops.object.camera_add(location=(0,0,12));camera=bpy.context.object;aim(camera,(0,0,0));camera.data.type='ORTHO';camera.data.ortho_scale=6.15
-s=bpy.context.scene;s.camera=camera;s.render.engine='CYCLES';s.cycles.samples=64;s.cycles.use_denoising=False;s.render.film_transparent=True;s.render.resolution_x=850;s.render.resolution_y=1000;s.render.resolution_percentage=100;s.render.image_settings.file_format='PNG';s.render.image_settings.color_mode='RGBA';s.view_settings.view_transform='Standard';s.render.filepath='/tmp/cedismart-hero-render.png';bpy.ops.render.render(write_still=True)
+s=bpy.context.scene;s.camera=camera;s.render.engine='CYCLES';s.cycles.samples=64;s.cycles.use_denoising=False;s.render.film_transparent=True;s.render.resolution_x=850;s.render.resolution_y=1000;s.render.resolution_percentage=100;s.render.image_settings.file_format='PNG';s.render.image_settings.color_mode='RGBA';s.view_settings.view_transform='Standard';s.render.filepath='/tmp/cedismart-hero-render.png'
+if '--sequence' not in sys.argv:
+ bpy.ops.render.render(write_still=True)
+else:
+ os.makedirs('/tmp/cedi-frames',exist_ok=True)
+ s.cycles.samples=24
+ def hide(root,value):
+  for child in root.children:child.hide_render=value
+ # The fallback uses the same real-model pose sequence; no CSS imitation.
+ hide(coin,True);hide(rear,True);phone.location=(0,0,0);camera.data.ortho_scale=5.52;s.render.resolution_x=360;s.render.resolution_y=660
+ for i in range(11):
+  angle=-40+8*i;phone.rotation_euler=(math.radians(-6),math.radians(angle),math.radians(7*angle/40));s.render.filepath=f'/tmp/cedi-frames/phone-{i:02d}.png';bpy.ops.render.render(write_still=True)
+ hide(phone,True);hide(coin,False);coin.location=(0,0,0);coin.scale=(1,1,1);camera.data.ortho_scale=2.24;s.render.resolution_x=240;s.render.resolution_y=240
+ for i in range(16):
+  angle=22.5*i;coin.rotation_euler=(math.radians(5),math.radians(angle),math.radians(-5));s.render.filepath=f'/tmp/cedi-frames/coin-{i:02d}.png';bpy.ops.render.render(write_still=True)

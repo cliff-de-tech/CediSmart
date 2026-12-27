@@ -11,6 +11,7 @@ const slots = [...document.querySelectorAll('.cinema-slot')];
 const hero = document.querySelector('.hero-copy');
 const wrap = document.querySelector('.hero');
 let renderer, scene, camera, phone, coin, rear, canvas, environment, disposed = false;
+let lite=false,ctx2,phoneAtlas,coinAtlas,viewHeight=6,pixelRatio=1;
 let effects, walletSprites, smsSprites, reportBars, offlineSprites, shield, laptop;
 let active = null, frame = 0, width = 0, height = 0, lastTime = 0;
 const progress = new Map();
@@ -74,16 +75,18 @@ function fit(slot) {
   const w=Math.round(rect.width),h=Math.round(rect.height);
   if(w!==width||h!==height) {
     width=w;height=h;
-    renderer.setSize(w,h,false);
+    if(lite){canvas.width=Math.round(w*pixelRatio);canvas.height=Math.round(h*pixelRatio);ctx2.setTransform(pixelRatio,0,0,pixelRatio,0,0);}else renderer.setSize(w,h,false);
     canvas.style.width=w+'px';canvas.style.height=h+'px';
     const aspect=w/h;
     let viewH=slot.dataset.model==='finale'?2.8:slot.dataset.model==='devices'?Math.max(4.65,6.6/aspect):Math.max(5.6,5.15/aspect);
-    camera.top=viewH/2;camera.bottom=-viewH/2;camera.left=-viewH*aspect/2;camera.right=viewH*aspect/2;camera.updateProjectionMatrix();
+    viewHeight=viewH;
+    if(!lite){camera.top=viewH/2;camera.bottom=-viewH/2;camera.left=-viewH*aspect/2;camera.right=viewH*aspect/2;camera.updateProjectionMatrix();}
   }
   canvas.style.transform='translate3d('+Math.round(rect.left)+'px,'+Math.round(rect.top)+'px,0)';
   return rect;
 }
 function applyFrame() {
+  if(lite){drawLite();return;}
   phone.visible=state.s>.025;
   phone.position.set(state.x,state.y,state.z);
   phone.rotation.set(deg(state.rx),deg(state.ry),deg(state.rz));
@@ -170,6 +173,77 @@ function updateEffects(kind,p){
   }
   if(kind==='devices'){laptop.visible=true;laptop.position.x=-1.55+1.03*THREE.MathUtils.smoothstep(p,0,.60);laptop.rotation.y=-.32+.18*p;}
 }
+// Rasterized 3D frames from the *same* Blender models. This keeps the Apple-like
+// scroll choreography available on browsers without WebGL or a usable GPU.
+function imageReady(url){return new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=reject;img.src=url;});}
+function roundedRect(x,y,w,h,r,color,stroke){
+  ctx2.beginPath();ctx2.roundRect(x,y,w,h,r);ctx2.fillStyle=color;ctx2.fill();
+  if(stroke){ctx2.strokeStyle=stroke;ctx2.lineWidth=1.5;ctx2.stroke();}
+}
+function drawLite(){
+  ctx2.clearRect(0,0,width,height);
+  const px=height/viewHeight;
+  const xy=(x,y)=>[width/2+x*px,height/2-y*px];
+  const kind=active?.dataset.model,p=progress.get(kind)||0;
+  function coinFrame(x,y,ry,scale){
+    if(scale<.03)return;
+    const frame=Math.round((((ry%360)+360)%360)/22.5)%16;
+    const [cx,cy]=xy(x,y),d=2.24*px*scale;
+    ctx2.drawImage(coinAtlas,(frame%4)*240,Math.floor(frame/4)*240,240,240,cx-d/2,cy-d/2,d,d);
+  }
+  if(state.rear>.02)coinFrame(1.88,1.37,45+25*(progress.get('hero')||0),.61*state.rear);
+  if(kind==='devices'){
+    const [x,y]=xy(-1.55+1.03*THREE.MathUtils.smoothstep(p,0,.60),.12),w=4.55*px,h=2.70*px;
+    roundedRect(x-w/2,y-h/2,w,h,px*.075,'#3a403b','#94958e');
+    roundedRect(x-w*.477,y-h*.46,w*.954,h*.92,px*.034,'#e9f6ea');
+    ctx2.fillStyle='#006743';ctx2.font='750 '+Math.max(13,px*.26)+'px system-ui';ctx2.fillText('₵ CediSmart Web',x-w*.40,y-h*.28);
+    ctx2.fillStyle='#102f20';ctx2.font='750 '+Math.max(12,px*.26)+'px system-ui';ctx2.fillText('Your money,',x-w*.40,y-h*.02);ctx2.fillText('wherever you are.',x-w*.40,y+h*.13);
+    roundedRect(x-w*.4,y+h*.23,w*.37,h*.13,px*.07,'#086b38');
+    ctx2.fillStyle='#fff';ctx2.font='600 '+Math.max(9,px*.13)+'px system-ui';ctx2.fillText('Launch web app ↗',x-w*.37,y+h*.315);
+    roundedRect(x-w*.54,y+h*.50,w*1.08,px*.14,px*.07,'#979e99');
+  }
+  if(state.s>.025){
+    const frame=Math.max(0,Math.min(10,Math.round((state.ry+40)/8)));
+    const [x,y]=xy(state.x,state.y),w=3.011*px*state.s,h=5.52*px*state.s;
+    ctx2.drawImage(phoneAtlas,(frame%4)*360,Math.floor(frame/4)*660,360,660,x-w/2,y-h/2,w,h);
+  }
+  coinFrame(state.cx,state.cy,state.cry,state.cs);
+  function card(x,y,title,sub,accent,opacity,scale=1){
+    if(opacity<.01)return;
+    const [cx,cy]=xy(x,y),w=2.10*px*scale,h=.55*px*scale;
+    ctx2.save();ctx2.globalAlpha=opacity;ctx2.shadowBlur=9;ctx2.shadowColor='#143b303c';ctx2.shadowOffsetY=3;
+    roundedRect(cx-w/2,cy-h/2,w,h,px*.085*scale,'#fbfff9','#dcebe0');ctx2.shadowColor='transparent';
+    roundedRect(cx-w/2+px*.07*scale,cy-h*.34,h*.68,h*.68,px*.07*scale,accent);
+    ctx2.fillStyle='#fff';ctx2.font='750 '+Math.max(10,px*.24*scale)+'px system-ui';ctx2.textAlign='center';ctx2.textBaseline='middle';ctx2.fillText('₵',cx-w/2+px*.07*scale+h*.34,cy);
+    ctx2.textAlign='left';ctx2.fillStyle='#102d1b';ctx2.font='750 '+Math.max(10,px*.18*scale)+'px system-ui';ctx2.fillText(title,cx-w/2+px*.52*scale,cy-h*.13);
+    ctx2.fillStyle='#476050';ctx2.font='500 '+Math.max(9,px*.15*scale)+'px system-ui';ctx2.fillText(sub,cx-w/2+px*.52*scale,cy+h*.20);ctx2.restore();
+  }
+  if(kind==='wallets'){
+    const items=[['MTN MoMo','₵ 2,400','#cb9700'],['Telecel Cash','₵ 900','#c62431'],['AT Money','₵ 350','#166cd1'],['Bank account','₵ 4,500','#174b38'],['Cash','₵ 300','#548451']];
+    items.forEach(([label,amount,accent],i)=>{const t=THREE.MathUtils.clamp((p-i*.14)/.29,0,1);card((i%2?1:-1)*(2.05-1.90*t),1.6-i*.73+.13*t,label,amount,accent,Math.sin(Math.PI*t)*.97,1-.65*t);});
+  }
+  if(kind==='sync'){
+    const items=[['MTN MoMo','Payment of ₵120.00','#b48605'],['Melcom','Merchant','#006533'],['Groceries','Smart category','#006533'],['MTN MoMo','Paid with','#cb9700'],['Expense saved','−₵120.00','#006533']];
+    items.forEach(([label,detail,accent],i)=>{const t=THREE.MathUtils.clamp((p-i*.15)/.33,0,1);card((i%2?-1:1)*(1.7-1.53*t),1.55-i*.63,label,detail,accent,Math.sin(Math.PI*t),1-.42*t);});
+  }
+  if(kind==='insights'){
+    const colors=['#2d9764','#e8b952','#7ac28b','#204b36'],heights=[1.34,.84,.65,.4];const [x,y]=xy(.62,-1.20);
+    heights.forEach((h,i)=>{h=h*px*THREE.MathUtils.smoothstep(p,.04+i*.07,.5+i*.07);roundedRect(x+i*px*.31,y-h,px*.25,Math.max(1,h),px*.035,colors[i]);});
+  }
+  if(kind==='offline')card(.62,1.68,p>.62?'Online again':'Offline',p>.62?'Expense synced':'Waiting for internet',p>.62?'#006533':'#97742e',1);
+  if(kind==='privacy'){
+    const [x,y]=xy(0,0),r=(.92+.35*THREE.MathUtils.smoothstep(p,.08,.72))*px;
+    ctx2.save();ctx2.translate(x,y);ctx2.scale(r,r);ctx2.beginPath();ctx2.moveTo(0,-1.68);ctx2.bezierCurveTo(.55,-1.46,1.05,-1.29,1.26,-1.12);ctx2.lineTo(1.26,.04);ctx2.bezierCurveTo(1.24,.76,.68,1.35,0,1.66);ctx2.bezierCurveTo(-.68,1.35,-1.24,.76,-1.26,.04);ctx2.lineTo(-1.26,-1.12);ctx2.bezierCurveTo(-1.05,-1.29,-.55,-1.46,0,-1.68);ctx2.fillStyle='rgba(170,234,198,'+(.05+.21*p)+')';ctx2.fill();ctx2.strokeStyle='#77dca1';ctx2.lineWidth=.021;ctx2.stroke();ctx2.restore();
+  }
+}
+async function initLite(){
+  if(motion.matches||navigator.connection?.saveData)return;
+  try{
+    [phoneAtlas,coinAtlas]=await Promise.all([imageReady('assets/landing/phone-poses.webp'),imageReady('assets/landing/coin-poses.webp')]);
+    lite=true;disposed=false;canvas=document.createElement('canvas');canvas.id='cinema-canvas';canvas.dataset.renderMode='rendered-frames';canvas.setAttribute('aria-hidden','true');ctx2=canvas.getContext('2d');if(!ctx2)throw Error('Canvas unavailable');pixelRatio=Math.min(devicePixelRatio||1,1.5);
+    document.body.appendChild(canvas);setupScroll();
+  }catch(err){console.warn('CediSmart static artwork:',err?.message||err);fallback();}
+}
 function draw(now) {
   frame=0;
   if(disposed||motion.matches||document.hidden)return;
@@ -177,6 +251,9 @@ function draw(now) {
   if(!slot) {
     if(active)active.classList.remove('has-webgl');
     active=null;canvas.style.opacity='0';return;
+  }
+  if(lite&&slot.dataset.model==='hero'&&scrollY<3){
+    if(active) active.classList.remove('has-webgl');active=null;canvas.style.opacity='0';return;
   }
   if(slot!==active) {
     if(active)active.classList.remove('has-webgl');
@@ -212,7 +289,7 @@ async function init() {
     renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.5));
     renderer.setClearColor(0x000000,0);renderer.outputColorSpace=THREE.SRGBColorSpace;
     renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.04;
-    canvas=renderer.domElement;canvas.id='cinema-canvas';canvas.setAttribute('aria-hidden','true');
+    canvas=renderer.domElement;canvas.id='cinema-canvas';canvas.dataset.renderMode='webgl';canvas.setAttribute('aria-hidden','true');
     canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();fallback();},{once:true});
     scene=new THREE.Scene();camera=new THREE.OrthographicCamera(-3,3,3,-3,.1,50);camera.position.set(0,0,12);
     const pmrem=new THREE.PMREMGenerator(renderer);const room=new RoomEnvironment();
@@ -228,6 +305,10 @@ async function init() {
     // already Y-up for Three.js, and the screen faces the viewer along +Z.
     scene.add(phone,coin);rear=coin.clone(true);scene.add(rear);setupEffects();
     document.body.appendChild(canvas);
+    setupScroll();
+  } catch (error) {console.warn('Using rendered 3D frames:',error?.message||error);fallback();renderer=undefined;environment=undefined;disposed=false;await initLite();}
+}
+function setupScroll(){
     for(const slot of slots){
       const section=slot.closest('[data-scene]');
       if(!section)continue;
@@ -251,6 +332,5 @@ async function init() {
     document.addEventListener('visibilitychange',schedule);
     motion.addEventListener?.('change',()=>{if(motion.matches)fallback();});
     ScrollTrigger.refresh();schedule();
-  } catch (error) {console.warn('CediSmart studio fallback:',error?.message||error);fallback();}
 }
 init();
