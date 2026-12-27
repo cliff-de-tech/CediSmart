@@ -60,7 +60,7 @@ w,h=2.305,4.683;pts=rounded(w,h,.270,20);v=[(0,0,.164)]+[(x,y,.164) for x,y in p
 f=[(0,i+1,(i+1)%len(pts)+1) for i in range(len(pts))]
 screenmat=mat('Actual CediSmart Home screenshot',(1,1,1),0,.45)
 nodes=screenmat.node_tree.nodes;links=screenmat.node_tree.links
-tex=nodes.new('ShaderNodeTexImage');tex.image=bpy.data.images.load(os.path.join(ASSETS,'home.webp'))
+tex=nodes.new('ShaderNodeTexImage');tex.image=bpy.data.images.load(os.environ.get('CEDI_SCREEN_FILE',os.path.join(ASSETS,'home.webp')))
 bs=nodes.get('Principled BSDF');em=nodes.new('ShaderNodeEmission');links.new(tex.outputs['Color'],em.inputs['Color']);links.new(em.outputs['Emission'],nodes.get('Material Output').inputs['Surface']);em.inputs['Strength'].default_value=1
 o=mesh('Home display',v,f,screenmat,phone);uv=o.data.uv_layers.new()
 for poly in o.data.polygons:
@@ -140,7 +140,19 @@ area('Low front',(-1,-3,5),230,5,color=(1,.95,.88))
 world=bpy.context.scene.world;world.use_nodes=True;world.node_tree.nodes['Background'].inputs[0].default_value=(.24,.28,.25,1);world.node_tree.nodes['Background'].inputs[1].default_value=.54
 bpy.ops.object.camera_add(location=(0,0,12));camera=bpy.context.object;aim(camera,(0,0,0));camera.data.type='ORTHO';camera.data.ortho_scale=6.15
 s=bpy.context.scene;s.camera=camera;s.render.engine='CYCLES';s.cycles.samples=192;s.cycles.use_denoising=False;s.render.film_transparent=True;s.render.resolution_x=1100;s.render.resolution_y=1300;s.render.resolution_percentage=100;s.render.image_settings.file_format='PNG';s.render.image_settings.color_mode='RGBA';s.view_settings.view_transform='Standard';s.render.filepath='/tmp/cedismart-hero-render.png'
-if '--sequence' not in sys.argv:
+if '--single-feature' in sys.argv:
+ # Same real device geometry, now textured with an approved actual screenshot.
+ for root in (coin,rear):
+  for child in root.children:child.hide_render=True
+ # These full-height app captures place their toolbar at the top. Keep the
+ # tiny optical lens in the physical top bezel rather than covering text.
+ cam.location.y=2.389;cam.scale=(.53,.53,.65);lens.location.y=2.389;lens.scale=(.53,.53,.65)
+ phone.location=(0,0,0);phone.rotation_euler=(math.radians(-11),math.radians(float(os.environ.get('CEDI_PHONE_ANGLE','15'))),math.radians(3))
+ camera.data.type='ORTHO';camera.data.ortho_scale=5.6
+ s.render.resolution_x=540;s.render.resolution_y=960;s.cycles.samples=96
+ s.render.filepath=os.environ.get('CEDI_FEATURE_OUT','/tmp/cedi-feature.png')
+ bpy.ops.render.render(write_still=True)
+elif '--sequence' not in sys.argv:
  camera.data.type='PERSP';camera.data.lens=60;camera.location=(0,0,11.1);aim(camera,(0,0,0))
  bpy.ops.render.render(write_still=True)
 else:

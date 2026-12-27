@@ -105,6 +105,7 @@
       button.innerHTML = '<span class="voice-icon" aria-hidden="true">' + (active ? 'Ⅱ' : '▶') + '</span> ' + (active ? 'Pause' : 'Hear ' + n[0].toUpperCase() + n.slice(1));
     }
     status.textContent = message || '';
+    if(typeof CustomEvent==='function')document.dispatchEvent?.(new CustomEvent('cedismart:voice-state',{detail:{name,playing}}));
   }
   voiceButtons.forEach(button => button.addEventListener('click', async () => {
     const name = button.dataset.voice;

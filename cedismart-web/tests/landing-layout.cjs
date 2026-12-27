@@ -53,6 +53,26 @@ const assert=require('node:assert/strict');
   await seek('wallets',.10);assert.equal(await page.locator('#wallet-total').innerText(),'₵ 0.00');
   await seek('sync',.96);assert.equal(await page.locator('#sync-balance').innerText(),'₵ 8,330.00');
   await seek('sync',.15);assert.equal(await page.locator('#sync-balance').innerText(),'₵ 8,450.00');
+  await seek('finale',.99);assert(Number(await page.locator('[data-scene="finale"]').evaluate(e=>e.style.getPropertyValue('--logo-reveal')))>.95,'coin never became logo');
+  await seek('finale',.13);assert(Number(await page.locator('[data-scene="finale"]').evaluate(e=>e.style.getPropertyValue('--logo-reveal')))<.05,'coin did not reverse');
+  if(w===390||w===1366){
+    await page.locator('[data-character="akosua"]').click();
+    await page.waitForFunction(()=>{const c=document.querySelector('[data-persona="akosua"] canvas');return c&&Number(c.dataset.pose)>=2;},{timeout:10000});
+    assert.equal(await page.locator('[data-voice="akosua"]').getAttribute('aria-pressed'),'true');
+    await page.locator('[data-voice="akosua"]').click();
+    await page.waitForFunction(()=>document.querySelector('[data-persona="akosua"] canvas')?.dataset.pose==='0');
+    assert.equal(await page.locator('[data-voice="akosua"]').getAttribute('aria-pressed'),'false');
+    if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,w+'-mascots.png')});
+    const call=page.locator('.ai-call-preview');await call.scrollIntoViewIfNeeded();
+    await page.waitForFunction(()=>document.querySelector('.ai-call-preview img')?.naturalWidth>0);
+    const cb=await call.evaluate(e=>{const a=e.querySelector('img').getBoundingClientRect(),b=e.querySelector('div').getBoundingClientRect();return {image:a.toJSON(),copy:b.toJSON(),overlap:a.right>b.left+1&&a.left<b.right-1&&a.bottom>b.top+1&&a.top<b.bottom-1};});assert(!cb.overlap,JSON.stringify(cb));
+    if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,w+'-actual-call.png')});
+    const captures=page.locator('.actual-screen-gallery');await captures.scrollIntoViewIfNeeded();assert.equal(await captures.locator('figure').count(),2);
+    await captures.locator('figure').last().scrollIntoViewIfNeeded();
+    await page.waitForFunction(()=>[...document.querySelectorAll('.actual-screen-gallery img')].every(i=>i.naturalWidth>0));
+    if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,w+'-actual-reports.png')});
+
+  }
   // User controls: explicitly reset payment, mask, and change budget/pricing.
   await page.locator('#demo-payment').click();let state=await page.locator('#demo-payment').getAttribute('aria-pressed');
   assert.equal(await page.locator('#sync-balance').innerText(),state==='true'?'₵ 8,330.00':'₵ 8,450.00');

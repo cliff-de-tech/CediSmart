@@ -4,6 +4,7 @@
  */
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
+import './landing-personas.js';
 gsap.registerPlugin(ScrollTrigger);
 
 const reduce=matchMedia('(prefers-reduced-motion: reduce)');
@@ -32,6 +33,7 @@ function angleFor(el,p){
     case 'sync-phone': return mix(20,-10,ease(p));
     case 'offline-phone': return mix(-24,14,ease(p));
     case 'privacy-phone': return mix(12,-4,ease(p));
+    case 'chapter-coin': return Number(el.dataset.angle||0)+160*ease(p);
     case 'finale-coin': return 350*(1-ease(p));
     default:return Number(el.dataset.angle||0);
   }
@@ -83,17 +85,31 @@ function publish(scene,value){
   }
   if(kind==='wallets')syncWalletFlights(scene,p);
   if(kind==='insights')syncReport(scene,p);
-  if(atlasReady)for(const el of scene.querySelectorAll('[data-pose]'))paintPose(el,p);
+  if(kind==='finale')scene.style.setProperty('--logo-reveal',(atlasReady?ease((p-.55)/.39):0).toFixed(4));
+  if(atlasReady)for(const el of scene.querySelectorAll('[data-pose]:not([data-bridge])'))paintPose(el,p);
 }
 function initScroll(){
   if(reduce.matches)return;
   for(const scene of scenes){
     const kind=scene.dataset.scene;
+    const bridge=scene.querySelector('[data-bridge]');
+    if(bridge){
+      const update=self=>{const p=clamp(self.progress);bridge.dataset.progress=String(p);bridge.style.setProperty('--bridge-p',p.toFixed(4));if(atlasReady)paintPose(bridge,p);};
+      ScrollTrigger.create({trigger:scene,start:'top 98%',end:'top 32%',onUpdate:update,onRefresh:update,invalidateOnRefresh:true});
+    }
+    if(kind==='ai'){
+      const grid=scene.querySelector('.mascot-grid');
+      const reveal=self=>{for(const [i,card] of [...grid.querySelectorAll('.mascot-card')].entries()){const p=ease((self.progress-i*.16)/.52);card.style.setProperty('--persona-reveal',p.toFixed(4));}};
+      ScrollTrigger.create({trigger:grid,start:'top 92%',end:'bottom 32%',onUpdate:reveal,onRefresh:reveal,invalidateOnRefresh:true});
+    }
     const stage=scene.querySelector('[data-motion-stage]')||scene;
     const hero=kind==='hero';
     const stageStart=hero?'top top':'top 86%';
     const stageEnd=hero?'bottom top':'bottom 18%';
     ScrollTrigger.create({trigger:hero?scene:stage,start:stageStart,end:stageEnd,invalidateOnRefresh:true,onUpdate:self=>publish(scene,self.progress),onRefresh:self=>publish(scene,self.progress)});
+    for(const capture of scene.querySelectorAll('[data-feature-capture]')){
+      ScrollTrigger.create({trigger:capture,start:'top 92%',end:'top 42%',onUpdate:self=>capture.style.setProperty('--screen-reveal',ease(self.progress).toFixed(4)),onRefresh:self=>capture.style.setProperty('--screen-reveal',ease(self.progress).toFixed(4))});
+    }
     const title=scene.querySelector('.feature-heading');
     if(title){
       // A subtle entrance, not text that is unreadable until a forced scroll.
@@ -113,6 +129,7 @@ async function loadPoses(){
     await Promise.all(Object.values(assets).map(imageReady));atlasReady=true;
     document.documentElement.classList.add('motion-ready');
     for(const scene of scenes)publish(scene,sceneProgress.get(scene.dataset.scene)||0);
+    for(const el of document.querySelectorAll('[data-bridge]'))paintPose(el,Number(el.dataset.progress||0));
   }catch{document.documentElement.classList.remove('motion-ready');}
 }
 reduce.addEventListener?.('change',()=>{
@@ -120,6 +137,8 @@ reduce.addEventListener?.('change',()=>{
     ScrollTrigger.getAll().forEach(t=>t.kill());document.documentElement.classList.remove('motion-ready');
     poseElements.forEach(el=>el.classList.remove('is-ready'));
     gsap.set('.feature-heading',{clearProps:'transform,opacity'});
+    for(const card of document.querySelectorAll('.mascot-card'))card.style.setProperty('--persona-reveal','1');
+    for(const scene of scenes)scene.style.setProperty('--logo-reveal','0');
     document.querySelectorAll('.bar-track i').forEach(el=>el.style.setProperty('--bar-grow','1'));
   }else{
     initScroll();loadPoses();

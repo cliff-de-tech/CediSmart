@@ -128,3 +128,11 @@ Studio source: `scripts/model-product.py`, `scripts/model-devices.py`,
 `scripts/render-public-web.py`, and `scripts/pack-poses.py`. Build serves the
 optimized WebP posters and actual pre-rendered 3D pose atlases, not Blender or
 GPU dependencies. User financial information is never embedded.
+
+The final studio polish also uses bounded coin transitions between chapters,
+a coin-to-app-icon finale, and six precisely registered character poses per
+persona exported directly from the mobile app's vector artwork. Speaking
+mouth shapes follow the measured speech amplitude of the bundled greetings;
+there is no autoplay or microphone capture. Regenerate these assets using
+`scripts/render-mascots.cjs` and `scripts/pack-mascots.py` (the mobile
+workspace dependencies, Inkscape, Pillow and FFmpeg are required).

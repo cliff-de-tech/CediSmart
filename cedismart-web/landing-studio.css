@@ -254,3 +254,41 @@
   .studio-label{font-size:10px}
 }
 @media(max-width:360px){.hero-copy h1{font-size:clamp(38px,12.8vw,47px)}.hero-stage{height:373px}}
+
+/* The coin is a recurring chapter accent with a bounded, independent
+   entrance. It never uses a fixed overlay or changes the story layout. */
+.chapter-bridge{position:absolute;top:8px;left:50%;transform:translateX(-50%);display:flex;align-items:center;justify-content:center;width:min(290px,60vw);height:70px;gap:12px;pointer-events:none;isolation:isolate;overflow:hidden}
+.bridge-thread{height:1px;flex:1;background:linear-gradient(90deg,transparent,#c6a05278)}
+.bridge-thread:last-child{background:linear-gradient(90deg,#c6a05278,transparent)}
+.bridge-coin{width:70px;height:70px;flex:none;opacity:calc(.62 + .38 * var(--bridge-p,1));transform:translateY(calc(15px - 15px*var(--bridge-p,1))) scale(calc(.83 + .17*var(--bridge-p,1)));filter:drop-shadow(0 5px 6px #71502028)}
+.story-privacy .bridge-thread,.scene-ai .bridge-thread{opacity:.75}
+.mascot-card{opacity:calc(.70 + .30*var(--persona-reveal,1));transform:translateY(calc(19px - 19px*var(--persona-reveal,1)));transition:none}
+.mascot-portrait[data-character]{cursor:pointer}
+.mascot-portrait .mascot-animation{display:block;position:absolute;inset:4% 6% auto;width:88%;height:84%;object-fit:contain;pointer-events:none;filter:drop-shadow(0 18px 23px #020e0a55);opacity:0}
+.mascot-portrait.has-mascot-poses img{visibility:hidden;animation:none!important}
+.mascot-portrait.has-mascot-poses .mascot-animation{opacity:1}
+.mascot-card.is-speaking .mascot-animation{animation:mascot-speaking 1.65s ease-in-out infinite}
+.finale-transform{height:230px;width:230px;max-width:60vw;position:relative;margin:0 auto 15px;isolation:isolate}
+.finale-transform .finale-coin{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:calc(1 - var(--logo-reveal,0));transform:scale(calc(1 - .26*var(--logo-reveal,0)))}
+.finale-brand-icon{position:absolute;inset:14%;width:72%;height:72%;object-fit:contain;border-radius:26%;opacity:var(--logo-reveal,0);transform:scale(calc(.65 + .35*var(--logo-reveal,0)));filter:drop-shadow(0 22px 27px #020c0766)}
+@media(max-width:760px){.chapter-bridge{height:50px;top:5px;width:min(210px,54vw);gap:9px}.bridge-coin{width:49px;height:49px}.mascot-card{transform:translateY(calc(12px - 12px*var(--persona-reveal,1)))}.finale-transform{height:165px;width:165px}}
+@media(prefers-reduced-motion:reduce){.chapter-bridge .bridge-coin,.mascot-card{transform:none!important;opacity:1!important}.mascot-animation{display:none!important}.mascot-portrait.has-mascot-poses img{visibility:visible!important}.finale-transform .finale-coin{opacity:1!important;transform:none!important}.finale-brand-icon{opacity:0!important}}
+.actual-screen-gallery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:18px;width:min(760px,100%);margin:0 auto 30px}
+.actual-screen-gallery figure{min-width:0;margin:0;text-align:center;overflow:hidden;isolation:isolate}
+.actual-screen-gallery .real-feature-phone{width:100%;height:clamp(290px,43vw,500px);object-fit:contain;filter:drop-shadow(0 15px 13px #224f3222);transform:translateY(calc(22px - 22px*var(--screen-reveal,1))) scale(calc(.94 + .06*var(--screen-reveal,1)))}
+.actual-screen-gallery figcaption{display:grid;gap:4px;font-weight:700;font-size:18px;line-height:1.3;color:var(--ink);padding:8px 0}
+.actual-screen-gallery figcaption small{font-size:12px;font-weight:500;color:var(--muted)}
+.ai-call-preview{display:grid;grid-template-columns:minmax(0,.84fr) minmax(0,1.16fr);gap:15px;align-items:center;overflow:hidden}
+.ai-call-preview img{width:100%;height:auto;max-height:260px;object-fit:contain;filter:drop-shadow(0 12px 15px #0005)}
+.ai-call-preview .fine-print{font-size:11px;margin:9px 0 0}
+@media(max-width:760px){.actual-screen-gallery{gap:4px;margin-bottom:20px}.actual-screen-gallery .real-feature-phone{height:clamp(175px,58vw,315px)}.actual-screen-gallery figcaption{font-size:15px}.actual-screen-gallery figcaption small{font-size:10px}.ai-call-preview{gap:12px;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr)}.ai-call-preview img{max-height:200px}}
+@media(prefers-reduced-motion:reduce){.actual-screen-gallery .real-feature-phone{transform:none!important}}
+
+.actual-screen-gallery.screen-single{grid-template-columns:minmax(0,1fr);width:min(380px,100%)}
+.actual-screen-gallery.screen-single .real-feature-phone{height:clamp(340px,48vw,490px)}
+.ai-call-preview .chapter{display:block}
+@media(max-width:760px){.actual-screen-gallery.screen-single .real-feature-phone{height:clamp(300px,91vw,390px)}.ai-call-preview{text-align:left}.ai-call-preview .chapter{justify-content:flex-start}}
+
+/* Both real app captures remain large and readable on mobile. Each gets
+   its own contained scroll reveal, with no overlapping phones. */
+@media(max-width:760px){.actual-screen-gallery{grid-template-columns:minmax(0,1fr);width:min(390px,100%);gap:26px}.actual-screen-gallery .real-feature-phone{height:clamp(295px,90vw,390px)}.actual-screen-gallery figcaption{padding-top:8px}}
