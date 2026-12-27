@@ -252,7 +252,7 @@ function draw(now) {
     if(active)active.classList.remove('has-webgl');
     active=null;canvas.style.opacity='0';return;
   }
-  if(lite&&slot.dataset.model==='hero'&&scrollY<3){
+  if(slot.dataset.model==='hero'&&scrollY<3){
     if(active) active.classList.remove('has-webgl');active=null;canvas.style.opacity='0';return;
   }
   if(slot!==active) {
@@ -260,7 +260,7 @@ function draw(now) {
     active=slot; active.classList.add('has-webgl');width=0;
   }
   const rect=fit(slot), desired=targetFor(slot);
-  const ratio=Math.max(0,Math.min(1,Math.min(rect.bottom,innerHeight)-Math.max(rect.top,76))/Math.max(1,Math.min(rect.height,innerHeight-76)));
+  const ratio=Math.max(0,Math.min(1,(Math.min(rect.bottom,innerHeight)-Math.max(rect.top,76))/Math.max(1,Math.min(rect.height,innerHeight-76))));
   // Keep opacity high during the entrance, then fade only as it leaves view.
   canvas.style.opacity=String(Math.min(1,ratio*3));
   const dt=Math.min(48,Math.max(8,now-lastTime||16));lastTime=now;
@@ -312,7 +312,7 @@ function setupScroll(){
     for(const slot of slots){
       const section=slot.closest('[data-scene]');
       if(!section)continue;
-      if(slot.closest('.product-panel')&&innerWidth>760)continue;
+      if(slot.closest('.product-panel'))continue;
       const isHero=slot.dataset.model==='hero';
       ScrollTrigger.create({trigger:isHero?section:slot,start:isHero?'top top':'top 80%',end:isHero?'bottom top':'bottom 20%',onUpdate:self=>setProgress(slot.dataset.model,self.progress),onRefresh:self=>setProgress(slot.dataset.model,self.progress)});
     }
@@ -324,13 +324,18 @@ function setupScroll(){
         ScrollTrigger.create({trigger:panel,start:'top 14%',end:()=>'+='+Math.round(innerHeight*.62),pin:true,pinSpacing:true,anticipatePin:1, invalidateOnRefresh:true,onUpdate:self=>setProgress(slot.dataset.model,self.progress),onRefresh:self=>setProgress(slot.dataset.model,self.progress)});
       }
     });
+    mq.add('(max-width: 760px)',()=>{
+      for(const slot of document.querySelectorAll('.product-panel .cinema-slot')){
+        ScrollTrigger.create({trigger:slot,start:'top 80%',end:'bottom 20%',onUpdate:self=>setProgress(slot.dataset.model,self.progress),onRefresh:self=>setProgress(slot.dataset.model,self.progress)});
+      }
+    });
     for(const heading of document.querySelectorAll('.story-grid>.chapter-copy, .ai-heading, .devices-copy')){
       gsap.fromTo(heading,{opacity:.24,y:34},{opacity:1,y:0,ease:'none',scrollTrigger:{trigger:heading,start:'top 88%',end:'top 46%',scrub:true}});
     }
     ScrollTrigger.create({trigger:wrap,start:'75% 50%',end:'bottom top',scrub:true,animation:gsap.to(hero,{y:-32,opacity:.15,ease:'none'})});
     addEventListener('scroll',schedule,{passive:true});addEventListener('resize',schedule,{passive:true});
     document.addEventListener('visibilitychange',schedule);
-    motion.addEventListener?.('change',()=>{if(motion.matches)fallback();});
+    motion.addEventListener?.('change',()=>{if(motion.matches){ScrollTrigger.getAll().forEach(t=>t.kill());gsap.set('#hero-title,.hero-copy,.chapter-copy,.ai-heading,.devices-copy',{clearProps:'transform,opacity'});fallback();}});
     ScrollTrigger.refresh();schedule();
 }
 init();
