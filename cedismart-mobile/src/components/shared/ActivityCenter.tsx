@@ -16,7 +16,7 @@ import { loadSmartCategories, SMART_PAGE_SIZE, smartCategoryQueryKey, smartNotic
 import { SmartCategoryReview } from './SmartCategoryReview';
 
 const changes = [
-  ['Android build reliability', 'Resolved the native blur dependency through its official repository to make the signed Android build more reliable.'],
+  ['Android build reliability', 'Use the official blur repository and deterministic compatible Android dependency resolution for more reliable builds.'],
   ['Cleaner welcome illustrations', 'Removed the overlapping illustration label so the animated phone and its navigation bar remain clean.'],
   ['A new first-run experience', 'Create your phone-number account first, then explore three concise introductions with larger moving cards. Skip anytime and get straight to Home. Returning users sign in as before; replay the full experience from Settings > Guides. Motion follows your accessibility preferences.'],
   ['Clean animated character artwork', 'The CediSmart assistant characters use purpose-built vector body, connected limbs, eyes and mouth layers. This removes gaps and missing accessories while retaining state-specific poses, volume-driven speech and reduced-motion support.'],
