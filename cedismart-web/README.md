@@ -100,3 +100,39 @@ When submitting CediSmart for review on **Apple App Store Connect** and **Google
 ## License
 
 Proprietary — © 2026 CediSmart. All rights reserved.
+
+### Cinematic landing page
+
+The public landing page is a static, responsive product story. Each animated
+scene owns its own bounded graphics; no global fixed canvas or scroll pinning
+is used. Blender renders the real handset model with an approved test-profile
+screen capture, and the laptop display is a static rendering of the actual
+public web sign-in markup. The signed-in app is unchanged.
+
+```sh
+npm ci
+npm test
+npm run build
+# Optional browser regression (install Chromium once):
+npx playwright-core install chromium
+npm run test:layout
+```
+
+The layout test opens only the local static build in Chromium at 320, 390, 430,
+768 and 1366px, checks overflow, chart spacing, local canvases, reversible
+sample financial state, manual controls and reduced motion. An existing
+Chromium binary can be supplied through `CHROMIUM_EXECUTABLE_PATH`. Set
+`SCREENSHOT_DIR` to save desktop/mobile verification captures.
+
+Studio source: `scripts/model-product.py`, `scripts/model-devices.py`,
+`scripts/render-public-web.py`, and `scripts/pack-poses.py`. Build serves the
+optimized WebP posters and actual pre-rendered 3D pose atlases, not Blender or
+GPU dependencies. User financial information is never embedded.
+
+The final studio polish also uses bounded coin transitions between chapters,
+a coin-to-app-icon finale, and six precisely registered character poses per
+persona exported directly from the mobile app's vector artwork. Speaking
+mouth shapes follow the measured speech amplitude of the bundled greetings;
+there is no autoplay or microphone capture. Regenerate these assets using
+`scripts/render-mascots.cjs` and `scripts/pack-mascots.py` (the mobile
+workspace dependencies, Inkscape, Pillow and FFmpeg are required).

@@ -1,6 +1,7 @@
 [build]
   base = "cedismart-web"
-  publish = "."
+  publish = "dist"
+  command = "npm run build"
 
 [[redirects]]
   from = "/api/v1/*"
