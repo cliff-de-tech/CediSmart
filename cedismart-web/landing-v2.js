@@ -53,6 +53,7 @@
   // forced loading animation; reduced-motion uses stable fully visible scenes.
   const scenes = [...document.querySelectorAll('[data-scene]')];
   const amounts = [2400, 900, 350, 4500, 300];
+  const cinemaProgress = new Map();
   const totals = amounts.reduce((acc,value,i)=>[...acc, value + (acc[i-1] || 0)], []);
   let raf = 0, previousWalletCount = -1;
   const clamp = (v) => Math.max(0, Math.min(1, v));
@@ -67,13 +68,23 @@
       scene.style.setProperty('--p', progress.toFixed(3));
       scene.style.setProperty('--travel', String(travel));
       scene.style.setProperty('--tilt', String((progress-.5)*6));
-      if (scene.dataset.scene === 'wallets') {
-        const count = reduced ? 5 : Math.min(5, Math.max(1, Math.ceil(progress * 5)));
-        if (count !== previousWalletCount) { previousWalletCount = count; $('wallet-total').textContent = fmt(totals[count-1]); }
-      }
-      if (scene.dataset.scene === 'sync' && !paymentControlled && !reduced) setPayment(progress > .64);
+      if (!cinemaProgress.has(scene.dataset.scene)) applyDemoProgress(scene.dataset.scene, progress, reduced);
     }
   }
+  function applyDemoProgress(kind, progress, reduced = false) {
+    if (kind === 'wallets') {
+      const count = reduced ? 5 : Math.min(5, Math.max(0, Math.floor(progress * 5 + .0001)));
+      if (count !== previousWalletCount) { previousWalletCount = count; $('wallet-total').textContent = fmt(totals[count-1] || 0); }
+    }
+    if (kind === 'sync' && !paymentControlled && !reduced) setPayment(progress > .79);
+    if (kind === 'offline' && !offlineControlled && !reduced) setOffline(progress > .62);
+    if (kind === 'privacy' && !privacyControlled && !reduced) setPrivacy(progress > .57);
+  }
+  document.addEventListener('cedismart:cinema-progress', event => {
+    const {kind, progress} = event.detail;
+    cinemaProgress.set(kind, progress);
+    applyDemoProgress(kind, progress);
+  });
   function schedule() { if (!raf) raf = requestAnimationFrame(updateScroll); }
   window.addEventListener('scroll', schedule, { passive:true });
   window.addEventListener('resize', schedule, { passive:true });
@@ -131,8 +142,8 @@
     $('budget-remaining').textContent = fmt(Math.max(0, limit-spent)) + ' remaining';
   }));
   const offline = $('offline-toggle');
-  offline.addEventListener('click', () => {
-    const connected = offline.getAttribute('aria-pressed') !== 'true';
+  let offlineControlled = false;
+  function setOffline(connected) {
     offline.setAttribute('aria-pressed', String(connected));
     offline.textContent = connected ? 'Reset offline example' : 'Simulate reconnect';
     $('network-dot').classList.toggle('online', connected);
@@ -140,15 +151,17 @@
     $('offline-symbol').textContent = connected ? '✓' : '↻';
     $('offline-label').textContent = connected ? 'Expense synced' : 'Waiting for internet';
     $('offline-detail').textContent = connected ? 'Synced once · no duplicate entry' : 'Queued · no duplicate entry';
-  });
+  }
+  offline.addEventListener('click', () => {offlineControlled = true; setOffline(offline.getAttribute('aria-pressed') !== 'true');});
   const privacy = $('privacy-toggle');
-  privacy.addEventListener('click', () => {
-    const masked = privacy.getAttribute('aria-pressed') !== 'true';
+  let privacyControlled = false;
+  function setPrivacy(masked) {
     privacy.setAttribute('aria-pressed', String(masked));
     privacy.closest('.privacy-stage').classList.toggle('is-masked',masked);
     $('privacy-value').textContent = masked ? '₵ ••••' : fmt(8330);
     privacy.textContent = masked ? 'Show amounts' : 'Hide amounts';
-  });
+  }
+  privacy.addEventListener('click', () => {privacyControlled = true; setPrivacy(privacy.getAttribute('aria-pressed') !== 'true');});
   document.querySelectorAll('[data-cycle]').forEach(button => button.addEventListener('click', () => {
     const yearly = button.dataset.cycle === 'yearly';
     document.querySelectorAll('[data-cycle]').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
