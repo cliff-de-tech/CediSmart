@@ -20,10 +20,35 @@ const assert=require('node:assert/strict');
  const launch=()=>pw.launch({executablePath:process.env.CHROMIUM_EXECUTABLE_PATH||undefined,args:process.env.SERVERLESS_CHROMIUM==='1'?['--no-sandbox','--single-process','--disable-dev-shm-usage','--disable-gpu']:[],headless:true});
  for(const [w,h] of [[320,690],[390,844],[430,932],[768,1024],[1366,900]]){
   const browser=await launch();
-  const page=await browser.newPage({viewport:{width:w,height:h},deviceScaleFactor:1,isMobile:w<600,hasTouch:w<600, reducedMotion:'no-preference'});
+  const page=await browser.newPage({viewport:{width:w,height:h},deviceScaleFactor:1,isMobile:w<600,hasTouch:w<600, reducedMotion:'no-preference',colorScheme:process.env.TEST_THEME==='dark'?'dark':'light'});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('requestfailed',r=>errors.push(r.url()+' '+r.failure()?.errorText));
   await page.goto(url,{waitUntil:'networkidle'});
   await page.waitForFunction(()=>document.documentElement.classList.contains('motion-ready'),{timeout:15000});
+  const baseTheme=process.env.TEST_THEME==='dark'?'dark':'light';
+  const otherTheme=baseTheme==='dark'?'light':'dark';
+  const themeState=()=>page.locator('html').getAttribute('data-theme');
+  assert.equal(await themeState(),baseTheme);
+  const theme=page.locator('#landing-theme');
+  async function chooseTheme(value){
+    if(w<=980 && !(await theme.isVisible()))await page.locator('.nav-toggle').click();
+    assert(await theme.isVisible());
+    const bounds=await theme.boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<=w);
+    await theme.selectOption(value);
+    if(w<=980)await page.locator('.nav-toggle').click();
+  }
+  await chooseTheme(otherTheme);assert.equal(await themeState(),otherTheme);
+  await page.reload({waitUntil:'networkidle'});assert.equal(await themeState(),otherTheme);
+  await page.emulateMedia({colorScheme:otherTheme});assert.equal(await themeState(),otherTheme);
+  await page.emulateMedia({colorScheme:baseTheme});assert.equal(await themeState(),otherTheme);
+  await chooseTheme('system');assert.equal(await themeState(),baseTheme);
+  await page.emulateMedia({colorScheme:otherTheme});
+  await page.waitForFunction(t=>document.documentElement.dataset.theme===t,otherTheme);
+  await page.emulateMedia({colorScheme:baseTheme});
+  await page.waitForFunction(t=>document.documentElement.dataset.theme===t,baseTheme);
+  assert.equal(await page.locator('meta[name="theme-color"]').getAttribute('content'),baseTheme==='dark'?'#0b2017':'#faf8f4');
+  assert(await page.locator('.nav-shell').evaluate(el=>[...el.children].filter(c=>getComputedStyle(c).display!=='none' && c.getBoundingClientRect().width).every(c=>c.getBoundingClientRect().right<=innerWidth+1)));
+  await page.waitForFunction(()=>document.documentElement.classList.contains('motion-ready'));
+
   const a=await page.evaluate(()=>({w:innerWidth,scroll:document.documentElement.scrollWidth,body:document.body.scrollWidth,canvases:document.querySelectorAll('.pose-media canvas').length,pins:document.querySelectorAll('.pin-spacer').length,hero:document.querySelector('.hero-copy h1').getBoundingClientRect().toJSON()}));
   assert.equal(a.w,w);assert(a.scroll<=w+1,'page overflow '+JSON.stringify(a));assert.equal(a.pins,0);assert(a.canvases>=7);
   if(process.env.SCREENSHOT_DIR&&(w===390||w===1366)){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,w+'-hero.png')});}
@@ -81,7 +106,7 @@ const assert=require('node:assert/strict');
   await page.locator('[data-budget="Groceries"]').click();assert.equal(await page.locator('#budget-remaining').innerText(),'₵ 252.00 remaining');
   await page.locator('[data-cycle="yearly"]').click();assert.equal(await page.locator('[data-plan-price="pro"]').innerText(),'₵120');
   assert.equal(errors.length,0,JSON.stringify(errors));
-  console.log('PASS',w+'×'+h,a.canvases+' local poses, no overflow, chart labels clear, controls work');
+  console.log('PASS',baseTheme,w+'×'+h,a.canvases+' local poses, no overflow, chart labels clear, controls work');
   await browser.close();
  }
  const browser=await launch(); const reducePage=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'});

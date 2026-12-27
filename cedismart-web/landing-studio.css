@@ -292,3 +292,49 @@
 /* Both real app captures remain large and readable on mobile. Each gets
    its own contained scroll reveal, with no overlapping phones. */
 @media(max-width:760px){.actual-screen-gallery{grid-template-columns:minmax(0,1fr);width:min(390px,100%);gap:26px}.actual-screen-gallery .real-feature-phone{height:clamp(295px,90vw,390px)}.actual-screen-gallery figcaption{padding-top:8px}}
+
+/* Appearance: a deliberate emerald night palette, not an image filter.
+   Authentic app captures remain exactly as supplied in either appearance. */
+.theme-picker{display:flex;align-items:center;gap:9px;flex:none;white-space:nowrap}
+.theme-picker-label{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.theme-picker select{appearance:auto;font:inherit;font-size:13px;font-weight:650;min-height:44px;max-width:108px;padding:8px 10px;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:999px;cursor:pointer}
+.theme-picker select:focus-visible{outline:3px solid var(--green);outline-offset:3px}
+:root[data-theme=dark]{--bg:#091b13;--paper:#10291e;--mint:#17382a;--ink:#f5fbf4;--muted:#b9d0c0;--green:#a2e6b7;--line:#375645;--shadow:0 20px 55px #0006;--studio-light:#0b2017;--studio-text:#f5fbf4;--studio-muted:#b9d0c0}
+[data-theme=dark] .hero{background:radial-gradient(ellipse at 78% 70%,#21593b 0%,#112e21 34%,#07160f 74%)}
+[data-theme=dark] .capture-label{color:#b9d0c0}
+[data-theme=dark] .story-sync{background:linear-gradient(#10291e,#0b2117)}
+[data-theme=dark] .story-offline{background:linear-gradient(#0b2117,#132e21)}
+[data-theme=dark] .story-devices{background:radial-gradient(ellipse at 50% 60%,#1b4932,#091b13 72%)}
+[data-theme=dark] .device-window{background:radial-gradient(ellipse at 50% 56%,#235b3b,transparent 70%)}
+[data-theme=dark] .scene-halo{background:radial-gradient(ellipse,#6dc48931,transparent 68%)}
+[data-theme=dark] .wallet-ledger,[data-theme=dark] .transaction-experience .sms-bubble,[data-theme=dark] .transaction-experience .expense-demo{border-color:var(--line);box-shadow:var(--shadow)}
+[data-theme=dark] .flight-chip{background:#173c2a;color:#f3fcf3;border-color:#4a7659;box-shadow:0 12px 28px #0005}
+[data-theme=dark] .flight-chip small{color:#c4e1cb}
+[data-theme=dark] .record-badge{background:#194832;color:#d8fbe1;border-color:#548a66}
+[data-theme=dark] .expense-top>b{color:#ffafa5}
+[data-theme=dark] .ring-track{stroke:#345640}
+[data-theme=dark] .ring-progress{stroke:#80dca0}
+[data-theme=dark] .bar-track{border-color:#536f5b;background:linear-gradient(180deg,transparent,#84ba9420)}
+[data-theme=dark] .category-select button.active{background:#a2e6b7;color:#092e1c}
+[data-theme=dark] .nav-links a:first-child:after{background:#a2e6b7}
+[data-theme=dark] .hero-actions .button-primary,[data-theme=dark] .nav-cta{background:linear-gradient(#a9e9b7,#74c88e);color:#07351b}
+[data-theme=dark] .story-privacy .privacy-visual{background:radial-gradient(ellipse at 50% 55%,#286849,transparent 65%)}
+[data-theme=dark] .story-privacy .feature-heading h2 em{color:#a2e6b7}
+[data-theme=dark] .masked-balance{background:#173e2b;color:#eefcf0;border:1px solid #42694e}
+[data-theme=dark] .masked-balance>span{color:#b9dbbf}
+[data-theme=dark] .masked-balance button{background:#a8e5b7;color:#092e1c;border-color:#a8e5b7}
+[data-theme=dark] .chat-assistant{background:#18432f;color:#edf9ef}
+[data-theme=dark] .actual-screen-gallery figcaption{color:var(--ink)}
+[data-theme=dark] .actual-screen-gallery figcaption small{color:var(--muted)}
+/* Keep the theme in the menu at phone/tablet widths so the header never crowds. */
+@media(min-width:981px){.nav-links{gap:clamp(12px,1.7vw,28px)}.nav-shell{gap:clamp(10px,1.7vw,24px)}}
+@media(max-width:980px){
+ .nav-shell{gap:10px}.web-app-link{display:none}.nav-toggle{display:grid;order:4;margin-left:0;background:none;border:none;box-shadow:none}
+ .nav-cta{order:3;margin-left:auto}
+ .nav-links{display:none;position:absolute;top:calc(100% + 3px);left:18px;right:18px;margin:0;flex-direction:column;align-items:stretch;gap:4px;background:var(--paper);color:var(--ink);border:1px solid var(--line);box-shadow:var(--shadow);padding:12px;border-radius:18px;order:5;max-height:calc(100dvh - 84px);overflow:auto}
+ .nav-links.is-open{display:flex}.nav-links a{padding:11px 13px;min-height:44px}.nav-links a:first-child:after{display:none}.nav-links .mobile-web-link,.nav-links .mobile-guide-link{display:block}
+ .theme-picker{justify-content:space-between;margin-top:5px;border-top:1px solid var(--line);padding:10px 13px 0}
+ .theme-picker-label{position:static;width:auto;height:auto;overflow:visible;clip-path:none;font-size:14px;font-weight:700}
+ .theme-picker select{max-width:none;min-width:115px}
+}
+@media(max-width:760px){[data-theme=dark] .hero{background:radial-gradient(ellipse at 50% 77%,#255c3e,#102b1e 40%,#07160f 75%)}}

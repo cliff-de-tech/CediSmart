@@ -6,25 +6,6 @@
   const $ = (id) => document.getElementById(id);
   const fmt = (value) => '₵ ' + value.toLocaleString('en-GH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const media = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const themeMedia = window.matchMedia('(prefers-color-scheme: dark)');
-  const root = document.documentElement;
-  let storedTheme;
-  try { storedTheme = localStorage.getItem('cedismart-landing-theme'); } catch {}
-  function displayTheme(theme) {
-    root.dataset.theme = theme;
-    const dark = theme === 'dark';
-    $('theme-toggle')?.setAttribute('aria-pressed', String(dark));
-    document.querySelector('.theme-toggle')?.setAttribute('aria-label', dark ? 'Switch to light appearance' : 'Switch to dark appearance');
-    document.querySelector('.theme-toggle')?.setAttribute('aria-pressed', String(dark));
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0a1d15' : '#f6f6ed');
-  }
-  displayTheme(storedTheme === 'light' || storedTheme === 'dark' ? storedTheme : themeMedia.matches ? 'dark' : 'light');
-  document.querySelector('.theme-toggle')?.addEventListener('click', () => {
-    storedTheme = root.dataset.theme === 'dark' ? 'light' : 'dark';
-    displayTheme(storedTheme);
-    try { localStorage.setItem('cedismart-landing-theme', storedTheme); } catch {}
-  });
-  themeMedia.addEventListener?.('change', (event) => { if (!storedTheme) displayTheme(event.matches ? 'dark' : 'light'); });
   const nav = document.querySelector('.nav-toggle'), links = $('site-links');
   const setMenu = (open) => {
     links.classList.toggle('is-open', open);
