@@ -31,3 +31,5 @@ test('preview starts at welcome and demonstrates slides without creating an acco
   const settings=fs.readFileSync('src/screens/settings/SettingsScreen.tsx','utf8');assert.match(settings,/title="Welcome tour"[\s\S]*setWelcomePreviewPage\(WELCOME_PAGE\); setWelcomePreviewVisible\(true\)/);assert.match(settings,/onPage=\{next => next === WELCOME_PAGE \? closeWelcomePreview\(\) : setWelcomePreviewPage\(next\)\}/);assert.match(settings,/onRegister=\{\(\) => setWelcomePreviewPage\(0\)\} onLogin=\{closeWelcomePreview\}/);
   const tour=fs.readFileSync('src/components/shared/WelcomeTour.tsx','utf8');assert.match(tour,/if \(reduceMotion \|\| !active\) return/);assert.match(tour,/Animated\.loop/);assert.match(tour,/animation\.stop\(\)/);assert.match(tour,/Optional SMS sync is disabled in this Beta/);assert.match(tour,/Ghana mobile number/);assert.doesNotMatch(tour,/AsyncStorage|apiClient|useAuthStore/);
 });
+
+test('phone illustration has no label competing with its navigation bar',()=>{ const tour=fs.readFileSync('src/components/shared/WelcomeTour.tsx','utf8');assert.doesNotMatch(tour,/>\s*ILLUSTRATION\s*</); });

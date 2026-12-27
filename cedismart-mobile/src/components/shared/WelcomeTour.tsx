@@ -84,7 +84,6 @@ function DemoArt({ index, colors, width, height, dark }: { index: number; colors
         <FloatingPill Icon={Headphones} title="Talk to your team" detail="Voice or chat" side="left" index={2} colors={colors}/>
       </>}
     </View>
-    <Text allowFontScaling={false} style={{position:'absolute',bottom:16,color:colors.muted,fontSize:9,fontWeight:'700',letterSpacing:1}}>ILLUSTRATION</Text>
   </View>;
 }
 
