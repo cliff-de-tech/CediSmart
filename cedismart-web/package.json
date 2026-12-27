@@ -1,19 +1,16 @@
 {
   "dependencies": {
     "esbuild": "0.25.12",
-    "gsap": "3.13.0",
-    "three": "0.179.1"
-  },
-  "devDependencies": {
-    "@gltf-transform/core": "4.2.1",
-    "@gltf-transform/extensions": "4.2.1",
-    "@gltf-transform/functions": "4.2.1",
-    "meshoptimizer": "0.23.0"
+    "gsap": "3.13.0"
   },
   "name": "cedismart-web",
   "private": true,
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test tests/*.test.cjs"
+    "test": "node --test tests/*.test.cjs",
+    "test:layout": "node tests/landing-layout.cjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.49.1"
   }
 }

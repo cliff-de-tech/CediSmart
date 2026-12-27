@@ -12,7 +12,7 @@
   <link rel="icon" href="assets/app_icon.jpg">
   <link rel="preload" href="assets/landing/hero-studio.webp" as="image">
   <link rel="stylesheet" href="landing-v2.css">
-  <link rel="stylesheet" href="landing-cinema.css">
+  <link rel="stylesheet" href="landing-studio.css">
   <script type="module" src="landing-cinema.bundle.js"></script>
   <script src="landing-v2.js" defer></script>
 </head>
@@ -30,62 +30,76 @@
   </header>
 
   <main id="main">
-    <section class="scene hero" id="overview" data-scene="hero" aria-labelledby="hero-title">
-      <div class="hero-grain" aria-hidden="true"></div>
+    <section class="scene hero cinema-scene" id="overview" data-scene="hero" aria-labelledby="hero-title">
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <div class="eyebrow"><span class="ghana-flag" aria-hidden="true">★</span> BUILT FOR GHANA</div>
           <h1 id="hero-title">Every cedi.<br><span>Under control.</span></h1>
-          <p class="hero-lede">Track MoMo, cash and bank accounts in one place.<br>Plan your spending, even offline.</p>
+          <p class="hero-lede">Track MoMo, cash and bank accounts in one place. <br>Plan your spending, even offline.</p>
           <div class="hero-actions"><a href="#download" class="button button-primary">Get CediSmart <span aria-hidden="true">↓</span></a><a href="#features" class="text-link"><span class="play-outline" aria-hidden="true">▶</span> See how it works</a></div>
-
         </div>
-        <div class="hero-stage" aria-label="CediSmart on a phone">
-          <div class="orbit-ring" aria-hidden="true"></div>
-          <div class="studio-shadow" aria-hidden="true"></div>
-          <div class="cinema-slot hero-model" data-model="hero">
-            <img class="studio-fallback" src="assets/landing/hero-studio.webp" alt="3D CediSmart phone with the real test-profile Home Overview and two engraved gold cedi coins" width="715" height="824" fetchpriority="high">
+        <div class="hero-stage" data-motion-stage aria-label="CediSmart on a realistic smartphone">
+          <div class="orbit-ring" aria-hidden="true"></div><div class="studio-shadow" aria-hidden="true"></div>
+          <div class="hero-poster"><img src="assets/landing/hero-studio.webp" alt="Realistic smartphone displaying the actual CediSmart Home screen, surrounded by two engraved gold cedi coins." fetchpriority="high" width="902" height="1012"></div>
+          <div class="hero-live" aria-hidden="true">
+            <div class="pose-media hero-phone-pose" data-pose="phone" data-angle="26" data-motion="hero-phone"><img src="assets/landing/phone-still.webp" alt="" loading="lazy"></div>
+            <div class="pose-media hero-back-coin" data-pose="coin" data-angle="45" data-motion="hero-back"><img src="assets/landing/coin-still.webp" alt="" loading="lazy"></div>
+            <div class="pose-media hero-front-coin" data-pose="coin" data-angle="15" data-motion="hero-front"><img src="assets/landing/coin-still.webp" alt="" loading="lazy"></div>
           </div>
-          <span class="capture-label">Actual CediSmart interface · test account</span>
+          <span class="capture-label">Actual CediSmart Home · test profile</span>
         </div>
       </div>
       <a class="scroll-cue" href="#features"><span></span> Scroll to explore</a>
     </section>
 
-    <section id="features" class="scene scene-wallets" data-scene="wallets" aria-labelledby="wallet-title">
-      <div class="wrap story-grid">
-        <div class="chapter-copy"><div class="chapter">01 / YOUR MONEY</div><h2 id="wallet-title">All your money.<br><em>Finally together.</em></h2><p>Track cash, Mobile Money and bank accounts in a single view. CediSmart calculates your tracked balance from the amounts you enter and transactions you record, not a direct bank connection.</p><a class="text-link" href="docs.html">Explore tracked accounts <span aria-hidden="true">↗</span></a></div>
-        <div class="product-panel"><div class="cinema-slot chapter-model" data-model="wallets" aria-hidden="true"><img class="studio-fallback" src="assets/landing/hero-studio.webp" alt="" width="715" height="824" loading="lazy"></div><div class="wallet-stage demo-card" aria-label="Example of consolidating sample tracked accounts">
-          <span class="demo-kicker">Interactive example · sample amounts</span>
-          <div class="coin coin-wallet" aria-hidden="true"><img src="assets/landing/cedi-mark.webp" alt=""></div>
-          <div class="wallet-total"><span>Tracked balance</span><strong id="wallet-total" data-value="8450">₵ 8,450.00</strong><small>Across 5 tracked accounts</small></div>
-          <div class="wallet-list">
-            <div class="wallet-card wallet-mtn"><span class="wallet-icon mtn">MTN</span><div><b>MTN MoMo</b><small>Wallet</small></div><strong>₵ 2,400</strong></div>
-            <div class="wallet-card wallet-telecel"><span class="wallet-icon telecel">T</span><div><b>Telecel Cash</b><small>Wallet</small></div><strong>₵ 900</strong></div>
-            <div class="wallet-card wallet-at"><span class="wallet-icon at">AT</span><div><b>AT Money</b><small>Wallet</small></div><strong>₵ 350</strong></div>
-            <div class="wallet-card wallet-bank"><span class="wallet-icon bank">▥</span><div><b>Bank account</b><small>Tracked manually</small></div><strong>₵ 4,500</strong></div>
-            <div class="wallet-card wallet-cash"><span class="wallet-icon cash">₵</span><div><b>Cash</b><small>On hand</small></div><strong>₵ 300</strong></div>
+    <section id="features" class="scene cinema-scene story-wallet" data-scene="wallets" aria-labelledby="wallet-title">
+      <div class="wrap story-shell">
+        <header class="feature-heading"><span class="chapter">01 / YOUR MONEY</span><h2 id="wallet-title">All your money.<br><em>Finally together.</em></h2><p>Five places to keep money. One place to understand it.</p></header>
+        <div class="wallet-experience motion-panel" data-motion-stage>
+          <div class="device-window wallet-visual">
+            <div class="scene-halo"></div>
+            <div class="pose-media centered-phone" data-pose="phone" data-angle="-16" data-motion="wallet-phone"><img src="assets/landing/phone-still.webp" alt="Actual CediSmart Home on a smartphone" loading="lazy"></div>
+            <div class="mobile-wallet-total" aria-hidden="true"><span>Tracked balance · sample</span><strong id="wallet-total-visual">₵ 8,450.00</strong></div><div class="wallet-flight" aria-hidden="true">
+              <span class="flight-chip" style="--i:0;--x:8%;--y:11%;--dx:35%;--dy:36%"><b>MTN MoMo</b><small>₵2,400</small></span>
+              <span class="flight-chip" style="--i:1;--x:63%;--y:24%;--dx:-30%;--dy:22%"><b>Telecel Cash</b><small>₵900</small></span>
+              <span class="flight-chip" style="--i:2;--x:4%;--y:39%;--dx:42%;--dy:10%"><b>AT Money</b><small>₵350</small></span>
+              <span class="flight-chip" style="--i:3;--x:62%;--y:58%;--dx:-30%;--dy:-12%"><b>Bank</b><small>₵4,500</small></span>
+              <span class="flight-chip" style="--i:4;--x:10%;--y:75%;--dx:35%;--dy:-30%"><b>Cash</b><small>₵300</small></span>
+            </div>
           </div>
-          <span class="demo-foot">These are fictional examples, not banking connections.</span>
+          <div class="wallet-ledger"><span class="demo-kicker">Illustrative balances</span><div class="wallet-total"><span>Tracked balance</span><strong id="wallet-total" data-value="8450">₵ 8,450.00</strong><small>Across your tracked accounts</small></div>
+            <ul class="wallet-list clean-list">
+              <li class="wallet-card"><span class="wallet-icon mtn">MTN</span><b>MTN MoMo</b><strong>₵2,400</strong></li>
+              <li class="wallet-card"><span class="wallet-icon telecel">T</span><b>Telecel Cash</b><strong>₵900</strong></li>
+              <li class="wallet-card"><span class="wallet-icon at">AT</span><b>AT Money</b><strong>₵350</strong></li>
+              <li class="wallet-card"><span class="wallet-icon bank">▥</span><b>Bank account</b><strong>₵4,500</strong></li>
+              <li class="wallet-card"><span class="wallet-icon cash">₵</span><b>Cash</b><strong>₵300</strong></li>
+            </ul>
+            <p class="fine-print">CediSmart tracks recorded balances; it does not connect to or move money from your bank.</p>
+          </div>
         </div>
-      </div></div>
+      </div>
     </section>
 
-    <section class="scene scene-sync" id="how-it-works" data-scene="sync" aria-labelledby="sync-title">
-      <div class="wrap story-grid">
-        <div class="chapter-copy"><div class="chapter">02 / SMART CATEGORIES</div><h2 id="sync-title">Spend as usual.<br><em>We'll keep track.</em></h2><p>With permission, supported wallet alerts become recorded transactions. CediSmart suggests useful categories, remembers your choices, and leaves uncertain payments for review.</p><button class="button button-secondary" id="demo-payment" type="button" aria-pressed="false">Play the transaction example <span aria-hidden="true">→</span></button><p class="fine-print">SMS auto-sync availability depends on the installed Android build, permissions and plan. iOS uses supported Shortcuts setup.</p></div>
-        <div class="product-panel"><div class="cinema-slot chapter-model" data-model="sync" aria-hidden="true"><img class="studio-fallback" src="assets/landing/hero-studio.webp" alt="" width="715" height="824" loading="lazy"></div><div class="sync-stage demo-card" aria-label="Sample Mobile Money transaction demonstration">
-          <span class="demo-kicker">Illustrative data · no real money moves</span>
-          <div class="sms-bubble"><span class="wallet-icon mtn">MTN</span><div><span class="small-label">WALLET ALERT</span><strong>Payment of ₵ 120.00</strong><p>To Melcom · from MTN MoMo</p></div></div>
-          <div class="sync-route"><div class="coin coin-sync" aria-hidden="true"><img src="assets/landing/cedi-mark.webp" alt=""></div><span class="flow-line"></span><span class="flow-spark" aria-hidden="true">↓</span></div>
-          <div class="expense-demo"><div class="expense-top"><div class="expense-icon">✓</div><div><span class="small-label">SMART CATEGORY</span><strong id="sync-demo-status">Ready to record</strong></div><b>−₵120.00</b></div><dl><div><dt>Merchant</dt><dd>Melcom</dd></div><div><dt>Suggested category</dt><dd>Groceries</dd></div><div><dt>Paid with</dt><dd>MTN MoMo</dd></div></dl><div class="balance-result"><span>Tracked balance</span><strong id="sync-balance" aria-live="off">₵ 8,450.00</strong></div></div>
-          <p class="demo-foot" id="sync-explanation">The example starts at ₵8,450.00. Select Play to see the recorded expense.</p>
+    <section class="scene cinema-scene story-sync" id="how-it-works" data-scene="sync" aria-labelledby="sync-title">
+      <div class="wrap story-shell">
+        <header class="feature-heading"><span class="chapter">02 / SMART CATEGORIES</span><h2 id="sync-title">You spend.<br><em>It makes sense.</em></h2><p>From a supported MoMo message to an organized expense.</p><button type="button" id="demo-payment" class="subtle-action" aria-pressed="false">Play the transaction example <span aria-hidden="true">→</span></button></header>
+        <div class="transaction-experience motion-panel" data-motion-stage>
+          <div class="sync-stage" aria-label="Sample Mobile Money transaction demonstration">
+            <span class="demo-kicker">Sample · no real money moves</span>
+            <div class="sms-bubble"><span class="wallet-icon mtn">MTN</span><div><span class="small-label">MoMo alert</span><strong>Payment of ₵120.00</strong><p>To Melcom · MTN MoMo</p></div></div>
+            <div class="transfer-path" aria-hidden="true"><div class="transfer-line"></div><span class="transfer-dot">↓</span></div>
+            <div class="expense-demo"><div class="expense-top"><div class="expense-icon">✓</div><div><span class="small-label">Smart category</span><strong id="sync-demo-status">Ready to record</strong></div><b>−₵120.00</b></div><dl><dt>Merchant</dt><dd>Melcom</dd><dt>Category</dt><dd>Groceries</dd><dt>Paid with</dt><dd>MTN MoMo</dd></dl><div class="balance-result"><span>Tracked balance</span><strong id="sync-balance" aria-live="off">₵ 8,450.00</strong></div></div>
+            <p class="fine-print" id="sync-explanation">The example starts at ₵8,450.00. Select Play to see the recorded expense.</p>
+          </div>
+          <div class="device-window transaction-visual"><div class="scene-halo"></div><div class="pose-media centered-phone" data-pose="phone" data-angle="18" data-motion="sync-phone"><img src="assets/landing/phone-still.webp" alt="Actual CediSmart Home screen" loading="lazy"></div><div class="record-badge" aria-hidden="true"><span>✓</span> Organized automatically</div></div>
         </div>
-      </div></div>
+        <p class="chapter-note">With your permission. Supported Android SMS alerts and compatible iOS Shortcuts; availability depends on device, permissions and plan.</p>
+      </div>
     </section>
 
     <section class="scene scene-ai" id="intelligence" data-scene="ai" aria-labelledby="ai-title">
-      <div class="wrap ai-heading"><div class="chapter">03 / INTELLIGENCE</div><h2 id="ai-title">Meet your<br><em>finance team.</em></h2><p>Real personalities. Helpful conversations. Ask about your recorded spending, budgets and tracked accounts in your preferred language.</p></div>
+      <div class="wrap ai-heading"><div class="chapter">03 / INTELLIGENCE</div><h2 id="ai-title">Meet your<br><em>finance team.</em></h2><p>Three personalities. One team that understands your money.</p></div>
       <div class="wrap mascot-grid">
         <article class="mascot-card" data-tilt><div class="mascot-portrait"><img src="assets/landing/akosua.webp" alt="Akosua, the animated gold coin mascot with a green and gold kente headband" width="395" height="358" loading="lazy"></div><div class="mascot-name"><h3>Akosua</h3><span>Warm & reassuring</span></div><button class="voice-preview" type="button" data-voice="akosua" aria-pressed="false"><span class="voice-icon" aria-hidden="true">▶</span> Hear Akosua</button></article>
         <article class="mascot-card" data-tilt><div class="mascot-portrait"><img src="assets/landing/kwame.webp" alt="Kwame, the animated gold coin mascot with glasses and a green tie" width="334" height="325" loading="lazy"></div><div class="mascot-name"><h3>Kwame</h3><span>Confident & analytical</span></div><button class="voice-preview" type="button" data-voice="kwame" aria-pressed="false"><span class="voice-icon" aria-hidden="true">▶</span> Hear Kwame</button></article>
@@ -96,38 +110,47 @@
           <div class="dialogue-header"><div><span class="demo-kicker">SIMULATED CHAT</span><h3 id="conversation-title">Money talk, made simple.</h3></div><div class="language-tabs" role="group" aria-label="Sample conversation language"><button type="button" data-language="en" aria-pressed="true">English</button><button type="button" data-language="twi" aria-pressed="false">Twi</button><button type="button" data-language="pidgin" aria-pressed="false">Pidgin</button></div></div>
           <p class="chat-user" id="sample-question">How much did I spend on groceries?</p>
           <p class="chat-assistant" id="sample-answer">Your recorded grocery expenses total ₵120.00 in this example.</p>
-          <p class="fine-print">Sample conversation only. Voice previews are the bundled English greetings. No microphone access, login or live financial data is used.</p>
+          <p class="fine-print">Example conversation. Tap a voice to hear a real CediSmart greeting.</p>
           <p class="sr-only" id="voice-status" aria-live="polite"></p>
           <audio id="voice-player" preload="none"></audio>
         </section>
-        <div class="ai-call-teaser"><span class="chapter">CALL OR CHAT</span><h3>Talk it through.</h3><p>Use hands-free voice calls, optional captions, or chat. Choose the CediSmart assistant that feels right to you.</p><div class="call-controls" aria-hidden="true"><span>◉</span><span class="call-end">⌕</span><span>◖))</span></div><span class="fine-print">Illustrative controls · open the app for a real call</span></div>
+        <div class="ai-call-teaser"><span class="chapter">CALL OR CHAT</span><h3>Talk it through.</h3><p>Call or chat. Choose the voice that feels right for you.</p><div class="call-controls" aria-hidden="true"><span>◉</span><span class="call-end">⌕</span><span>◖))</span></div><span class="fine-print">Illustrative controls · open the app for a real call</span></div>
       </div>
     </section>
 
-    <section class="scene scene-insights" data-scene="insights" aria-labelledby="insights-title">
-      <div class="wrap story-grid"><div class="chapter-copy"><div class="chapter">04 / CLARITY</div><h2 id="insights-title">See where<br><em>every cedi goes.</em></h2><p>Turn recorded spending into clear categories, monthly reports and budget progress. Plan ahead without losing sight of daily essentials.</p><a class="text-link" href="docs.html">Learn about reports and budgets <span aria-hidden="true">↗</span></a></div>
-        <div class="product-panel"><div class="cinema-slot chapter-model" data-model="insights" aria-hidden="true"><img class="studio-fallback" src="assets/landing/hero-studio.webp" alt="" width="715" height="824" loading="lazy"></div><div class="insights-stage demo-card"><span class="demo-kicker">Interactive sample budget · not the app UI</span><div class="report-header"><span>Spent this month</span><strong>₵ 1,240.00</strong></div><div class="chart-bars" role="img" aria-label="Example spending: Food 45%, transport 25%, groceries 20%, other 10%"><i style="--h:45%;--bar:#0b7244"></i><i style="--h:25%;--bar:#69ac7e"></i><i style="--h:20%;--bar:#d7ad52"></i><i style="--h:10%;--bar:#b6c6b5"></i></div><div class="budget-list"><button class="budget-row" data-budget="Food & Chop" data-spent="558" data-limit="800"><span><i class="category-dot food-dot"></i> Food & Chop</span><strong>₵558</strong></button><button class="budget-row" data-budget="Transport" data-spent="310" data-limit="400"><span><i class="category-dot transport-dot"></i> Transport</span><strong>₵310</strong></button><button class="budget-row" data-budget="Groceries" data-spent="248" data-limit="400"><span><i class="category-dot groceries-dot"></i> Groceries</span><strong>₵248</strong></button></div><div class="budget-detail" aria-live="polite"><span id="budget-category">Food & Chop budget</span><div class="budget-progress"><span id="budget-fill" style="width:69.75%"></span></div><strong id="budget-remaining">₵242.00 remaining</strong></div><p class="demo-foot">Tap a category to explore example budget progress.</p></div>
-      </div></div>
+
+
+    <section class="scene cinema-scene story-reports" data-scene="insights" aria-labelledby="insights-title">
+      <div class="wrap story-shell">
+        <header class="feature-heading"><span class="chapter">04 / CLARITY</span><h2 id="insights-title">Know where<br><em>every cedi goes.</em></h2><p>See the bigger picture, without doing the maths yourself.</p></header>
+        <div class="reports-experience motion-panel" data-motion-stage>
+          <div class="report-chart" aria-label="Sample monthly spending breakdown">
+            <div class="report-top"><div><span class="demo-kicker">This month · sample</span><strong>₵1,240<span>.00</span></strong></div><span class="report-label">Spending by category</span></div>
+            <div class="report-grid" role="img" aria-label="Food 558 cedis, Transport 310 cedis, Groceries 248 cedis, Other 124 cedis"><div class="chart-col"><span class="bar-value">₵558</span><div class="bar-track"><i style="--bar:100%;--bar-color:#12683a;--i:0"></i></div><b>Food</b></div><div class="chart-col"><span class="bar-value">₵310</span><div class="bar-track"><i style="--bar:55.6%;--bar-color:#49a16c;--i:1"></i></div><b>Transport</b></div><div class="chart-col"><span class="bar-value">₵248</span><div class="bar-track"><i style="--bar:44.4%;--bar-color:#d5ad56;--i:2"></i></div><b>Groceries</b></div><div class="chart-col"><span class="bar-value">₵124</span><div class="bar-track"><i style="--bar:22.2%;--bar-color:#adc4ae;--i:3"></i></div><b>Other</b></div></div>
+          </div>
+          <div class="budget-card"><span class="demo-kicker">Budget · sample</span><h3 id="budget-category">Food & Chop budget</h3><div class="budget-ring" aria-hidden="true"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="48" class="ring-track"/><circle cx="60" cy="60" r="48" class="ring-progress" pathLength="100"/></svg><strong id="budget-remaining">₵242.00 remaining</strong></div><p class="budget-used" id="budget-used">70% used</p><div class="budget-meter" aria-hidden="true"><i id="budget-fill" style="width:69.75%"></i></div><div class="category-select" aria-label="Choose a sample budget"><button class="active" aria-pressed="true" type="button" data-budget="Food & Chop" data-spent="558" data-limit="800">Food</button><button aria-pressed="false" type="button" data-budget="Transport" data-spent="310" data-limit="450">Transport</button><button aria-pressed="false" type="button" data-budget="Groceries" data-spent="248" data-limit="500">Groceries</button></div></div>
+        </div>
+        <p class="chapter-note">Interactive sample data. Your own reports reflect the transactions you record.</p>
+      </div>
     </section>
 
-    <section class="scene scene-offline" data-scene="offline" aria-labelledby="offline-title">
-      <div class="wrap story-grid"><div class="chapter-copy"><div class="chapter">05 / BUILT FOR REAL LIFE</div><h2 id="offline-title">No internet?<br><em>No problem.</em></h2><p>Record an expense when you're offline. CediSmart keeps queued entries on your device and syncs when connectivity returns. Pending entries stay visible until confirmed.</p><button class="button button-secondary" type="button" id="offline-toggle" aria-pressed="false">Simulate reconnect</button></div>
-        <div class="product-panel"><div class="cinema-slot chapter-model" data-model="offline" aria-hidden="true"><img class="studio-fallback" src="assets/landing/hero-studio.webp" alt="" width="715" height="824" loading="lazy"></div><div class="offline-stage demo-card"><span class="demo-kicker">Offline sync example</span><div class="connection-status"><i id="network-dot"></i><strong id="network-label" aria-live="polite">You're offline</strong></div><div class="offline-entry"><div class="wallet-icon cash">₵</div><div><b>Transport</b><small>Recorded on this device</small></div><strong>−₵ 7.50</strong></div><div class="offline-queue"><div id="offline-symbol" class="queue-symbol">↻</div><p id="offline-label" aria-live="polite">Waiting for internet</p><small id="offline-detail">Queued · no duplicate entry</small></div><p class="demo-foot">Fictional entry, stored only in this page's demo state.</p></div>
-      </div></div>
+    <section class="scene cinema-scene story-offline" data-scene="offline" aria-labelledby="offline-title">
+      <div class="wrap story-shell"><header class="feature-heading"><span class="chapter">05 / BUILT FOR REAL LIFE</span><h2 id="offline-title">No internet?<br><em>Keep going.</em></h2><p>Your expenses don’t have to wait for your network.</p></header>
+        <div class="offline-experience motion-panel" data-motion-stage><div class="device-window offline-visual"><div class="scene-halo"></div><div class="pose-media centered-phone" data-pose="phone" data-angle="-24" data-motion="offline-phone"><img src="assets/landing/phone-still.webp" alt="Actual CediSmart Home with offline support" loading="lazy"></div></div><div class="offline-card"><span class="demo-kicker">Offline sync example</span><div class="connection-status"><i id="network-dot"></i><strong id="network-label" aria-live="off">You're offline</strong></div><div class="offline-entry"><span class="expense-icon">₵</span><div><b>Transport</b><small>Recorded on this device</small></div><b>−₵7.50</b></div><div class="sync-indicator"><span id="offline-symbol">↻</span><strong id="offline-label">Waiting for internet</strong><small id="offline-detail">Queued · no duplicate entry</small></div><button id="offline-toggle" type="button" class="subtle-action" aria-pressed="false">Simulate reconnect</button></div></div><p class="chapter-note">Record while offline. Pending entries sync when a connection returns.</p>
+      </div>
     </section>
 
-    <section class="scene scene-privacy" data-scene="privacy" aria-labelledby="privacy-title">
-      <div class="wrap story-grid"><div class="chapter-copy"><div class="chapter">06 / PRIVACY</div><h2 id="privacy-title">Your finances<br><em>are personal.</em></h2><p>A PIN, supported biometric app unlock, profile controls and quick balance masking put privacy in your hands. You choose whether to set up wallet import.</p><a class="text-link" href="privacy.html">Read our privacy policy <span aria-hidden="true">↗</span></a></div>
-        <div class="product-panel"><div class="cinema-slot chapter-model" data-model="privacy" aria-hidden="true"><img class="studio-fallback" src="assets/landing/hero-studio.webp" alt="" width="715" height="824" loading="lazy"></div><div class="privacy-stage demo-card"><span class="demo-kicker">Try balance masking · sample data</span><div class="shield-outline" aria-hidden="true"><svg viewBox="0 0 160 170" fill="none"><path d="M80 11 145 37v43c0 34-23 61-65 80C38 141 15 114 15 80V37L80 11Z" stroke="currentColor" stroke-width="2"/><path d="m53 84 20 21 37-43" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="privacy-balance"><span>Tracked balance</span><strong id="privacy-value">₵ 8,330.00</strong><button id="privacy-toggle" type="button" class="button button-inverse" aria-pressed="false">Hide amounts</button></div><p class="demo-foot">Masking hides amounts on screen, it does not change transactions.</p></div>
-      </div></div>
+    <section class="scene cinema-scene story-privacy" data-scene="privacy" aria-labelledby="privacy-title">
+      <div class="wrap story-shell"><header class="feature-heading"><span class="chapter">06 / PRIVACY</span><h2 id="privacy-title">Your money.<br><em>Your eyes only.</em></h2><p>Hide balances in a tap. Protect your access with PIN and supported biometrics.</p></header>
+        <div class="privacy-experience motion-panel" data-motion-stage><div class="device-window privacy-visual"><div class="scene-halo"></div><div class="pose-media centered-phone" data-pose="phone" data-angle="12" data-motion="privacy-phone"><img src="assets/landing/phone-still.webp" alt="Actual CediSmart Home screen" loading="lazy"></div><svg class="device-shield" viewBox="0 0 260 320" aria-hidden="true"><defs><linearGradient id="shield-glass" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#bcf7d3" stop-opacity=".52"/><stop offset="1" stop-color="#63c996" stop-opacity=".08"/></linearGradient></defs><path d="M130 13C88 35 47 45 20 54v101c0 63 45 114 110 151 65-37 110-88 110-151V54C213 45 172 35 130 13Z" fill="url(#shield-glass)" stroke="#54b783" stroke-width="3"/><path d="M105 160l17 18 37-43" fill="none" stroke="#1d9156" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="privacy-stage"><span class="demo-kicker">Try balance masking</span><div class="masked-balance"><span>Tracked balance · sample</span><strong id="privacy-value">₵ 8,330.00</strong><button id="privacy-toggle" type="button" aria-pressed="false">Hide amounts</button></div><p class="fine-print">Masking changes what’s visible, not your transactions.</p><a class="text-link" href="privacy.html">Privacy policy ↗</a></div></div>
+      </div>
     </section>
 
-    <section class="scene scene-devices" data-scene="devices" aria-labelledby="devices-title">
-      <div class="wrap devices-copy"><div class="chapter">07 / YOUR ECOSYSTEM</div><h2 id="devices-title">Wherever life takes you.</h2><p>Use CediSmart on Android or launch the web app. An iOS TestFlight invitation offers early access where available.</p><div class="device-actions"><a class="button button-primary" href="#download">Get the app</a><a class="button button-secondary" href="app/index.html">Launch web app <span aria-hidden="true">↗</span></a></div></div>
-      <div class="wrap device-stage cinema-slot ecosystem-model" data-model="devices"><figure class="device-laptop studio-device-fallback"><div class="laptop-screen"><div class="web-brand"><img src="assets/landing/cedi-mark.webp" alt="" width="26" height="26"> CediSmart Web</div><div class="web-signin"><h3>Manage your money<br>from your browser.</h3><p>Use your existing account.</p><span class="web-cta">Log in to the web app ↗</span></div><span class="sr-only">Illustration of a laptop inviting you to launch CediSmart web.</span></div><div class="laptop-base"></div></figure><figure class="phone devices-phone studio-device-fallback"><div class="phone-edge"><div class="phone-glass"><img src="assets/landing/home.webp" alt="Actual CediSmart app Home Overview on a test account" width="840" height="1707" loading="lazy"></div></div></figure><span class="capture-label">Actual mobile interface · illustrated web device</span></div>
+    <section class="scene cinema-scene story-devices" data-scene="devices" aria-labelledby="devices-title">
+      <div class="wrap story-shell"><header class="feature-heading"><span class="chapter">07 / YOUR ECOSYSTEM</span><h2 id="devices-title">At home.<br><em>On the move.</em></h2><p>Take your CediSmart account from your phone to your browser.</p><div class="device-actions"><a class="button button-primary" href="#download">Get the app</a><a class="text-link" href="app/index.html">Launch web app ↗</a></div></header><div class="device-studio motion-panel" data-motion-stage><img src="assets/landing/device-studio.webp" alt="Realistic laptop showing CediSmart's public web sign-in, beside a smartphone with the actual CediSmart Home screen" width="1191" height="723" loading="lazy"><span class="studio-label">CediSmart web sign-in · actual mobile Home</span></div><p class="chapter-note">Available on Android and web. iOS TestFlight early access where available.</p></div>
     </section>
 
-    <section class="scene scene-pricing" id="pricing" aria-labelledby="pricing-title">
+    <section class="scene cinema-scene scene-pricing" data-scene="pricing" id="pricing" aria-labelledby="pricing-title">
       <div class="wrap"><div class="section-intro"><div class="chapter">08 / PLANS</div><h2 id="pricing-title">Start free.<br><em>Grow at your pace.</em></h2><p>Compare the plans listed in CediSmart. Feature and checkout availability can depend on your account and app version.</p><div class="billing-toggle" role="group" aria-label="Billing cycle"><button type="button" data-cycle="monthly" aria-pressed="true">Monthly</button><button type="button" data-cycle="yearly" aria-pressed="false">Yearly</button></div></div>
       <div class="pricing-grid">
         <article class="plan"><span class="plan-label">THE ESSENTIALS</span><h3>CediSmart Free</h3><div class="price">₵0<small> / month</small></div><ul><li>Up to 3 active tracked accounts</li><li>Manual expense and income logging</li><li>Basic budgeting</li><li>Privacy masking</li></ul><a class="button button-secondary" href="#download">Start free</a></article>
@@ -136,7 +159,7 @@
       </div><p class="fine-print plans-note">Plans reflect in-app listed prices; confirm availability and total in the app. No purchases occur on this page.</p></div>
     </section>
 
-    <section class="scene scene-finale" id="download" data-scene="finale" aria-labelledby="download-title"><div class="wrap finale-inner"><div class="cinema-slot finale-model" data-model="finale" aria-hidden="true"><img class="finale-mark studio-fallback" src="assets/landing/cedi-mark.webp" alt=""></div><div class="chapter">09 / MAKE IT YOURS</div><h2 id="download-title">Make every<br><em>cedi count.</em></h2><p>Start tracking your money in the way that works for you.</p><div class="download-actions"><a class="button button-gold" id="download-apk-btn" href="https://github.com/cliff-de-tech/CediSmart/releases/download/v2.3.0/CediSmart-7.apk">Download Android APK (v2.3.0) <span aria-hidden="true">↓</span></a><a class="button button-inverse" href="https://testflight.apple.com/join/V58e3q2W">Join iOS TestFlight <span aria-hidden="true">↗</span></a><a class="button button-inverse" href="app/index.html">Launch web app <span aria-hidden="true">↗</span></a></div><p class="fine-print">Official signed Android APK for direct install. For iOS, check TestFlight availability. <a href="docs.html">Installation and user guide ↗</a></p></div></section>
+    <section class="scene cinema-scene scene-finale" id="download" data-scene="finale" aria-labelledby="download-title"><div class="wrap finale-inner"><div class="finale-coin pose-media" data-motion-stage data-pose="coin" data-angle="0" data-motion="finale-coin" aria-hidden="true"><img src="assets/landing/coin-still.webp" alt="" loading="lazy"></div><span class="chapter">09 / MAKE IT YOURS</span><h2 id="download-title">Make every<br><em>cedi count.</em></h2><p>Start tracking your money, your way.</p><div class="download-actions"><a class="button button-gold" id="download-apk-btn" href="https://github.com/cliff-de-tech/CediSmart/releases/download/v2.3.0/CediSmart-7.apk">Download Android APK (v2.3.0) ↓</a><a class="button button-outline" href="https://testflight.apple.com/join/V58e3q2W">Join iOS TestFlight ↗</a><a class="button button-outline" href="app/index.html">Launch web app ↗</a></div><p class="fine-print">Official signed Android APK. For iOS, check TestFlight availability. <a href="docs.html">Installation and user guide ↗</a></p></div></section>
 
     <section class="faq wrap" id="faq" aria-labelledby="faq-title"><div><div class="chapter">HELP</div><h2 id="faq-title">Good questions.</h2><p>Everything else you need to get started.</p></div><div class="faq-list"><details><summary>Does CediSmart connect to my bank or move my money?</summary><p>CediSmart tracks the accounts and transactions you record. It is not a bank or Mobile Money transfer service; your tracked balance is not a live bank balance.</p></details><details><summary>How does wallet auto-sync work?</summary><p>On supported Android installations, enable SMS syncing with your permission; supported matching wallet alerts can be recorded and categorized. Review ambiguous entries and edit categories. iOS has a separate supported Shortcuts setup.</p></details><details><summary>Can I record an expense offline?</summary><p>Yes. Offline entries are queued locally and synchronize when a connection becomes available. Look for pending or retry status before creating a duplicate.</p></details><details><summary>Can I talk to CediSmart AI?</summary><p>Yes, supported app versions include voice and chat with Akosua, Kwame and Esi. The sample conversation on this page is illustrative and does not access your account.</p></details><details><summary>How do I install or update on Android?</summary><p>Download the signed Android APK. Open it through your browser or file manager and approve Android's installation prompt if needed. Install over an existing compatible version; do not uninstall first.</p></details><details><summary>How do I manage a plan or get support?</summary><p>Open Settings in CediSmart to view your available account and plan controls. Visit the <a href="docs.html">user guide</a> for help.</p></details></div></section>
   </main>

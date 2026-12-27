@@ -40,6 +40,7 @@
     if (recorded === next && !explicit) return;
     recorded = next;
     sync.classList.toggle('is-recorded', next);
+    const chapter=sync.closest('[data-scene]');if(chapter)chapter.dataset.recorded=String(next);
     $('sync-demo-status').textContent = next ? 'Expense recorded' : 'Ready to record';
     $('sync-balance').setAttribute('aria-live', explicit ? 'polite' : 'off');
     $('sync-balance').textContent = fmt(next ? 8330 : 8450);
@@ -74,7 +75,7 @@
   function applyDemoProgress(kind, progress, reduced = false) {
     if (kind === 'wallets') {
       const count = reduced ? 5 : Math.min(5, Math.max(0, Math.floor(progress * 5 + .0001)));
-      if (count !== previousWalletCount) { previousWalletCount = count; $('wallet-total').textContent = fmt(totals[count-1] || 0); }
+      if (count !== previousWalletCount) { previousWalletCount = count; $('wallet-total').textContent = fmt(totals[count-1] || 0); if($('wallet-total-visual')) $('wallet-total-visual').textContent = fmt(totals[count-1] || 0); }
     }
     if (kind === 'sync' && !paymentControlled && !reduced) setPayment(progress > .79);
     if (kind === 'offline' && !offlineControlled && !reduced) setOffline(progress > .62);
@@ -138,7 +139,11 @@
     const spent = Number(button.dataset.spent), limit = Number(button.dataset.limit);
     if (!Number.isFinite(spent) || !Number.isFinite(limit) || limit <= 0) return;
     $('budget-category').textContent = button.dataset.budget + ' budget';
-    $('budget-fill').style.width = Math.min(100, spent / limit * 100) + '%';
+    const percentage=Math.min(100, spent / limit * 100);
+    $('budget-fill').style.width = percentage + '%';
+    document.querySelector('.budget-ring')?.style.setProperty('--budget-value',String(percentage));
+    if($('budget-used'))$('budget-used').textContent=Math.round(percentage)+'% used';
+    document.querySelectorAll('[data-budget]').forEach(b=>{b.classList.toggle('active',b===button);b.setAttribute('aria-pressed',String(b===button));});
     $('budget-remaining').textContent = fmt(Math.max(0, limit-spent)) + ' remaining';
   }));
   const offline = $('offline-toggle');
