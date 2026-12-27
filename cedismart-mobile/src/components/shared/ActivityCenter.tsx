@@ -16,7 +16,7 @@ import { loadSmartCategories, SMART_PAGE_SIZE, smartCategoryQueryKey, smartNotic
 import { SmartCategoryReview } from './SmartCategoryReview';
 
 const changes = [
-  ['A new first-run experience', 'Three short introductions with gently floating cards explain spending, optional wallet logging and the CediSmart AI team. Motion follows your accessibility preferences. A clean welcome screen keeps Ghana mobile-number sign-up and sign-in. Replay the tour anytime from Settings > Guides.'],
+  ['A new first-run experience', 'Create your phone-number account first, then explore three concise introductions with larger moving cards. Skip anytime and get straight to Home. Returning users sign in as before; replay the full experience from Settings > Guides. Motion follows your accessibility preferences.'],
   ['Clean animated character artwork', 'The CediSmart assistant characters use purpose-built vector body, connected limbs, eyes and mouth layers. This removes gaps and missing accessories while retaining state-specific poses, volume-driven speech and reduced-motion support.'],
   ['Welcome to CediSmart', 'Each assistant answers a new call with their own professional introduction, using bundled voice audio. Switching assistants or returning to the app does not replay it.'],
   ['More expressive assistants', 'Akosua, Kwame and Esi now blink, respond to your voice, show distinct listening and thinking expressions, and move more naturally while speaking. System reduced-motion preferences are respected.'],

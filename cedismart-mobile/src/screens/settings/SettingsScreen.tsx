@@ -3,6 +3,7 @@ import { useAccessibilityPreferences } from '../../providers/AccessibilityPrefer
 import { loadMonthlyStatement, fetchTransactionPages } from '../../services/monthlyStatement';
 import { InsightsPilotModal } from '../../components/shared/InsightsPilotModal';
 import { WelcomeTour } from '../../components/shared/WelcomeTour';
+import { WELCOME_PAGE } from '../../utils/onboarding';
 import { ActivityCenter } from '../../components/shared/ActivityCenter';
 import { usePrivacy } from '../../stores/privacyStore';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -315,7 +316,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
   const [isSubmittingFeedback, setIsSubmittingFeedback] = useState(false);
 
   const [welcomePreviewVisible, setWelcomePreviewVisible] = useState(false);
-  const [welcomePreviewPage, setWelcomePreviewPage] = useState(0);
+  const [welcomePreviewPage, setWelcomePreviewPage] = useState(WELCOME_PAGE);
   const closeWelcomePreview = () => setWelcomePreviewVisible(false);
 
   // Guides & Web Documentation states
@@ -2230,7 +2231,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
           <View onLayout={recordSection('guides')} className="mt-4">
             <Text accessibilityRole="header" style={{fontSize:15,fontWeight:'700',color:isDark?'#bdcfc5':'#425c4c',marginBottom:10,marginLeft:4}}>Guides</Text>
             <SettingsGroup>
-              <SettingItem icon={BookOpen} title="Welcome tour" value="See how CediSmart helps you" onPress={() => { setWelcomePreviewPage(0); setWelcomePreviewVisible(true); }} />
+              <SettingItem icon={BookOpen} title="Welcome tour" value="See how CediSmart helps you" onPress={() => { setWelcomePreviewPage(WELCOME_PAGE); setWelcomePreviewVisible(true); }} />
               <SettingItem
                 icon={Sparkles}
                 color="#10b981"
@@ -4132,7 +4133,7 @@ const SettingsScreen = ({ navigation, route }: any) => {
       </Modal>
 
       <Modal visible={welcomePreviewVisible} animationType={reduceMotion ? 'none' : 'fade'} presentationStyle="fullScreen" onRequestClose={closeWelcomePreview}>
-        {welcomePreviewVisible && <WelcomeTour page={welcomePreviewPage} onPage={setWelcomePreviewPage} onClose={closeWelcomePreview} onRegister={closeWelcomePreview} onLogin={closeWelcomePreview} />}
+        {welcomePreviewVisible && <WelcomeTour page={welcomePreviewPage} onPage={next => next === WELCOME_PAGE ? closeWelcomePreview() : setWelcomePreviewPage(next)} onClose={closeWelcomePreview} onRegister={() => setWelcomePreviewPage(0)} onLogin={closeWelcomePreview} />}
       </Modal>
       <SupportModal
         visible={isSupportModalVisible}

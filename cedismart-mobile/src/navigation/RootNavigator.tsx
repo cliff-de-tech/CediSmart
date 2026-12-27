@@ -9,6 +9,7 @@ import AppNavigator from './AppNavigator';
 import { useAuthStore, User, SavedAccount } from '../stores/authStore';
 import { useThemeStore } from '../stores/themeStore';
 import apiClient from '../api/client';
+import { PostSignupWelcomeTour } from '../components/shared/WelcomeTour';
 import { AppLockOverlay } from '../components/shared/AppLockOverlay';
 import { registerForPushNotificationsAsync } from '../utils/notifications';
 
@@ -73,7 +74,7 @@ function resolveInstantUser(
 }
 
 const RootNavigator = () => {
-  const { isAuthenticated, isLoading, login, setLoading, logout, user } = useAuthStore();
+  const { isAuthenticated, isLoading, login, setLoading, logout, user, postSignupTourOwner, completeWelcomeTour } = useAuthStore();
   const theme = useThemeStore((state) => state.theme);
   const isDark = theme === 'dark';
   const [isLocked, setIsLocked] = useState(false);
@@ -111,7 +112,7 @@ const RootNavigator = () => {
   // Register for push notifications on login/authentication
   useEffect(() => {
     const registerToken = async () => {
-      if (isAuthenticated) {
+      if (isAuthenticated && !postSignupTourOwner) {
         try {
           const token = await registerForPushNotificationsAsync();
           if (token && token !== 'expo-go-dummy-token') {
@@ -128,7 +129,7 @@ const RootNavigator = () => {
       }
     };
     registerToken();
-  }, [isAuthenticated]);
+  }, [isAuthenticated, postSignupTourOwner]);
 
   // App lock listener
   useEffect(() => {
@@ -272,7 +273,9 @@ const RootNavigator = () => {
 
   return (
     <NavigationContainer>
-      {isAuthenticated ? <AppNavigator key={user?.id || 'signed-in'} /> : <AuthNavigator />}
+      {isAuthenticated ? (user?.id && postSignupTourOwner === user.id ?
+        <PostSignupWelcomeTour key={user.id} onComplete={() => completeWelcomeTour(user.id)} /> :
+        <AppNavigator key={user?.id || 'signed-in'} />) : <AuthNavigator />}
       <AppLockOverlay
         visible={isLocked}
         onUnlock={handleUnlock}

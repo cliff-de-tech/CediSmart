@@ -90,11 +90,9 @@ const SetPINScreen = ({ route, navigation }: any) => {
         full_name: full_name,
         clerk_user_id: resolvedClerkUserId,
       };
-      console.log('[SetPIN Clerk] Posting to /auth/register/clerk with:', JSON.stringify(payload));
       return apiClient.post('/auth/register/clerk', payload);
     },
     onSuccess: async (response, variables) => {
-      console.log('[SetPIN Clerk] Success:', JSON.stringify(response.data));
       const { access_token, refresh_token, user } = response.data;
       
       // Store session tokens using the active session helper (crucial for switcher to function)
@@ -112,14 +110,14 @@ const SetPINScreen = ({ route, navigation }: any) => {
           console.log('[SetPIN Clerk] Activating pending free trial...');
           const trialResponse = await apiClient.post('/billing/start-trial');
           console.log('[SetPIN Clerk] Trial active:', JSON.stringify(trialResponse.data));
-          login(trialResponse.data);
+          login(trialResponse.data, { newAccount: true });
           return;
         }
       } catch (trialErr) {
         console.warn('[SetPIN Clerk] Failed to activate pending trial:', trialErr);
       }
       
-      login(user);
+      login(user, { newAccount: true });
     },
     onError: (err: any) => {
       console.warn('[SetPIN Clerk] Error status:', err?.response?.status);
